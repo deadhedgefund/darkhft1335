@@ -11,5 +11,8 @@
  },
  "seen_signals": [],
  "consec_losses": 0,
- "pause_until_ts": 0
+ "pause_until_ts": 0,
+ "deposit": 1000.0,
+ "risk_pct": 2.0,
+ "tg_offset": 0
 }
