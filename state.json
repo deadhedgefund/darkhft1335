@@ -1,70 +1,5 @@
 {
- "trades": [
-  {
-   "ticker": "XRP/USDT",
-   "ohlcv_symbol": "XRP/USDT",
-   "direction": "ШОРТ",
-   "entry": 0.7678771428571429,
-   "stop": 0.7775714285714286,
-   "notified_stop": 0.7775714285714286,
-   "best": 0.7614,
-   "risk": 0.009694285714285655,
-   "trail_atr": 3.0,
-   "active": true,
-   "wait_bars": 1,
-   "open_ts": 1797264000000,
-   "last_ts": 1797274800000,
-   "bars_held": 3
-  },
-  {
-   "ticker": "ADA/USDT",
-   "ohlcv_symbol": "ADA/USDT",
-   "direction": "ШОРТ",
-   "entry": 0.1210157142857143,
-   "stop": 0.12295714285714286,
-   "notified_stop": 0.12295714285714286,
-   "best": 0.12,
-   "risk": 0.0019414285714285662,
-   "trail_atr": 3.0,
-   "active": true,
-   "wait_bars": 1,
-   "open_ts": 1797267600000,
-   "last_ts": 1797274800000,
-   "bars_held": 2
-  },
-  {
-   "ticker": "DOGE/USDT",
-   "ohlcv_symbol": "DOGE/USDT",
-   "direction": "ШОРТ",
-   "entry": 0.04678742857142857,
-   "stop": 0.047484285714285715,
-   "notified_stop": 0.047484285714285715,
-   "best": 0.04662,
-   "risk": 0.0006968571428571449,
-   "trail_atr": 3.0,
-   "active": true,
-   "wait_bars": 1,
-   "open_ts": 1797267600000,
-   "last_ts": 1797274800000,
-   "bars_held": 2
-  },
-  {
-   "ticker": "NEAR/USDT",
-   "ohlcv_symbol": "NEAR/USDT",
-   "direction": "ШОРТ",
-   "entry": 2.3964999999999996,
-   "stop": 2.4639999999999995,
-   "notified_stop": 2.4639999999999995,
-   "best": 2.356,
-   "risk": 0.0674999999999999,
-   "trail_atr": 3.0,
-   "active": true,
-   "wait_bars": 1,
-   "open_ts": 1797267600000,
-   "last_ts": 1797274800000,
-   "bars_held": 2
-  }
- ],
+ "trades": [],
  "stats": {
   "n": 0,
   "win": 0,
@@ -74,31 +9,7 @@
   "miss": 0,
   "total_r": 0.0
  },
- "last_scan_h1_ts": 1797242400000,
- "seen_signals": [
-  {
-   "ticker": "XRP/USDT",
-   "direction": "ШОРТ",
-   "bar_ts": 1797264000000,
-   "ts": 1797267789637
-  },
-  {
-   "ticker": "ADA/USDT",
-   "direction": "ШОРТ",
-   "bar_ts": 1797267600000,
-   "ts": 1797271396351
-  },
-  {
-   "ticker": "DOGE/USDT",
-   "direction": "ШОРТ",
-   "bar_ts": 1797267600000,
-   "ts": 1797271396351
-  },
-  {
-   "ticker": "NEAR/USDT",
-   "direction": "ШОРТ",
-   "bar_ts": 1797267600000,
-   "ts": 1797271396351
-  }
- ]
+ "seen_signals": [],
+ "consec_losses": 0,
+ "pause_until_ts": 0
 }
