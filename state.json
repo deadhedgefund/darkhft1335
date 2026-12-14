@@ -1,5 +1,22 @@
 {
- "trades": [],
+ "trades": [
+  {
+   "ticker": "XRP/USDT",
+   "ohlcv_symbol": "XRP/USDT",
+   "direction": "ШОРТ",
+   "entry": 0.7678771428571429,
+   "stop": 0.7775714285714286,
+   "notified_stop": 0.7775714285714286,
+   "best": 0.7678771428571429,
+   "risk": 0.009694285714285655,
+   "trail_atr": 3.0,
+   "active": false,
+   "wait_bars": 0,
+   "open_ts": 1797264000000,
+   "last_ts": 1797264000000,
+   "bars_held": 0
+  }
+ ],
  "stats": {
   "n": 0,
   "win": 0,
@@ -10,5 +27,12 @@
   "total_r": 0.0
  },
  "last_scan_h1_ts": 1797242400000,
- "seen_signals": []
+ "seen_signals": [
+  {
+   "ticker": "XRP/USDT",
+   "direction": "ШОРТ",
+   "bar_ts": 1797264000000,
+   "ts": 1797267789637
+  }
+ ]
 }
