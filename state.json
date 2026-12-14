@@ -7,14 +7,14 @@
    "entry": 0.7678771428571429,
    "stop": 0.7775714285714286,
    "notified_stop": 0.7775714285714286,
-   "best": 0.762,
+   "best": 0.7614,
    "risk": 0.009694285714285655,
    "trail_atr": 3.0,
    "active": true,
    "wait_bars": 1,
    "open_ts": 1797264000000,
-   "last_ts": 1797267600000,
-   "bars_held": 1
+   "last_ts": 1797271200000,
+   "bars_held": 2
   },
   {
    "ticker": "ADA/USDT",
@@ -23,14 +23,14 @@
    "entry": 0.1210157142857143,
    "stop": 0.12295714285714286,
    "notified_stop": 0.12295714285714286,
-   "best": 0.1210157142857143,
+   "best": 0.12,
    "risk": 0.0019414285714285662,
    "trail_atr": 3.0,
-   "active": false,
-   "wait_bars": 0,
+   "active": true,
+   "wait_bars": 1,
    "open_ts": 1797267600000,
-   "last_ts": 1797267600000,
-   "bars_held": 0
+   "last_ts": 1797271200000,
+   "bars_held": 1
   },
   {
    "ticker": "DOGE/USDT",
@@ -39,14 +39,14 @@
    "entry": 0.04678742857142857,
    "stop": 0.047484285714285715,
    "notified_stop": 0.047484285714285715,
-   "best": 0.04678742857142857,
+   "best": 0.04662,
    "risk": 0.0006968571428571449,
    "trail_atr": 3.0,
-   "active": false,
-   "wait_bars": 0,
+   "active": true,
+   "wait_bars": 1,
    "open_ts": 1797267600000,
-   "last_ts": 1797267600000,
-   "bars_held": 0
+   "last_ts": 1797271200000,
+   "bars_held": 1
   },
   {
    "ticker": "NEAR/USDT",
@@ -55,14 +55,14 @@
    "entry": 2.3964999999999996,
    "stop": 2.4639999999999995,
    "notified_stop": 2.4639999999999995,
-   "best": 2.3964999999999996,
+   "best": 2.36,
    "risk": 0.0674999999999999,
    "trail_atr": 3.0,
-   "active": false,
-   "wait_bars": 0,
+   "active": true,
+   "wait_bars": 1,
    "open_ts": 1797267600000,
-   "last_ts": 1797267600000,
-   "bars_held": 0
+   "last_ts": 1797271200000,
+   "bars_held": 1
   }
  ],
  "stats": {
