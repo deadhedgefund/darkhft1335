@@ -7,20 +7,22 @@ import sys
 import json
 from datetime import datetime, timezone
 
-# === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.2 | МАКС 4 СДЕЛКИ) ===
+# === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.5 | МАКС 1 | ПАУЗА 24Ч) ===
 TELEGRAM_TOKEN = os.environ.get('TELEGRAM_TOKEN')
 CHAT_ID = os.environ.get('CHAT_ID')
 
 EMA_PERIOD = 20
 ATR_PERIOD = 14
-KC_MULT = 2.2               # ширина канала Кельтнера = EMA20 +- 2.2 * ATR
+KC_MULT = 2.5               # ширина канала Кельтнера = EMA20 +- 2.5 * ATR
 PULLBACK_ATR = 0.2          # лимитка на микро-откат 0.2 ATR от закрытия часа
 STOP_ATR = 2.0              # начальный стоп 2.0 ATR от закрытия часа
 TRAIL_ATR = 3.0             # трейлинг 3.0 ATR от лучшего хая/лоя
 LIMIT_WAIT_BARS = 2         # лимитка ждёт исполнения до 2 часов
 MIN_RISK_PCT = 0.003        # мин. риск 0.3%
 MAX_HOLD_BARS = 180         # макс. удержание ~7.5 суток
-MAX_CONCURRENT = 4          # макс. 4 открытые сделки/ордера одновременно
+MAX_CONCURRENT = 1          # макс. 1 открытая сделка/ордер одновременно
+PAUSE_AFTER_LOSSES = 2      # пауза после N убыточных сделок подряд
+PAUSE_HOURS = 24            # длительность паузы в часах
 TRAIL_NOTIFY_STEP_R = 0.30  # шаг уведомления о подтяжке стопа (в R)
 
 STATE_FILE = 'state.json'
@@ -45,9 +47,8 @@ def fmt_price(price):
     return f"{price:.2f}"
 
 
-def current_bar_open_ms(tf_ms):
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    return (now_ms // tf_ms) * tf_ms
+def fmt_msk(ts_ms):
+    return datetime.fromtimestamp(ts_ms / 1000 + 3 * 3600, tz=timezone.utc).strftime('%d.%m %H:%M МСК')
 
 
 def resolve_okx_symbol(ticker, markets):
@@ -67,18 +68,25 @@ def load_state():
     if os.path.exists(STATE_FILE):
         try:
             with open(STATE_FILE) as f:
-                return json.load(f)
+                st = json.load(f)
+                st.setdefault('trades', [])
+                st.setdefault('stats', {'n': 0, 'win': 0, 'be': 0, 'loss': 0, 'timeout': 0, 'miss': 0, 'total_r': 0.0})
+                st.setdefault('seen_signals', [])
+                st.setdefault('consec_losses', 0)
+                st.setdefault('pause_until_ts', 0)
+                return st
         except Exception as e:
             print(f"⚠️ {STATE_FILE} повреждён: {e}")
     return {
         'trades': [],
         'stats': {'n': 0, 'win': 0, 'be': 0, 'loss': 0, 'timeout': 0, 'miss': 0, 'total_r': 0.0},
         'seen_signals': [],
+        'consec_losses': 0,
+        'pause_until_ts': 0,
     }
 
 
 def save_state(state):
-    # Очищаем старые сигналы (храним только за последние 3 дня)
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     cutoff = now_ms - 3 * 86400000
     state['seen_signals'] = [s for s in state.get('seen_signals', []) if s.get('ts', 0) > cutoff]
@@ -162,8 +170,6 @@ def fetch_h1_with_indicators(exchange, ohlcv_symbol):
     if not candles:
         return None
     df = pd.DataFrame(candles, columns=['ts', 'O', 'H', 'L', 'C', 'V'])
-
-    # Отсекаем формирующийся бар: берём только те, что строго меньше текущего часа
     df = df[df['ts'] < current_h1_open].sort_values('ts').reset_index(drop=True)
     if len(df) < 50:
         return None
@@ -331,6 +337,18 @@ def update_open_trades(state, exchange, markets):
                     key = 'win' if status == 'WIN' else 'be' if status == 'BE' else 'loss'
                     s[key] += 1
 
+                # Логика 24-часовой паузы после 2 стопов подряд
+                pause_note = ""
+                if r <= 0:
+                    state['consec_losses'] = state.get('consec_losses', 0) + 1
+                    if state['consec_losses'] >= PAUSE_AFTER_LOSSES:
+                        pause_until = tr['last_ts'] + H1_MS + PAUSE_HOURS * 3600 * 1000
+                        state['pause_until_ts'] = pause_until
+                        state['consec_losses'] = 0
+                        pause_note = f"\n\n⏸️ <b>2 стопа подряд: пауза {PAUSE_HOURS} ч до {fmt_msk(pause_until)}</b>"
+                else:
+                    state['consec_losses'] = 0
+
                 update_ticker_stats(state, tr['ticker'], status if r > 0 else ('BE' if r == 0 else 'LOSS'), r)
                 emoji = '🏆' if r > 0 else ('➖' if r == 0 else '❌')
                 title_st = f"{status} {r:+.2f}R"
@@ -343,7 +361,7 @@ def update_open_trades(state, exchange, markets):
 🏁 Причина: {reason}
 ⏱️ В сделке: {bars_open} свечей ({bars_open}.0 ч)
 
-{stats_line(state)}"""
+{stats_line(state)}{pause_note}"""
 
             send_telegram(msg)
             print(f"🏁 {tr['ticker']} {tr['direction']} → {status} {r:+.2f}R ({reason})")
@@ -358,7 +376,8 @@ def update_open_trades(state, exchange, markets):
 # ---------- ГЛАВНЫЙ ЦИКЛ ----------
 def scan_market():
     now_utc = datetime.now(timezone.utc)
-    print(f"🔍 [CRYPTO H1 Keltner {KC_MULT} | Макс {MAX_CONCURRENT}] Сканирование: {now_utc.isoformat()}")
+    now_ms = int(now_utc.timestamp() * 1000)
+    print(f"🔍 [CRYPTO H1 Keltner {KC_MULT} | Макс {MAX_CONCURRENT} | Пауза {PAUSE_HOURS}ч/{PAUSE_AFTER_LOSSES}ст] {now_utc.isoformat()}")
     state = load_state()
     exchange = ccxt.okx({'enableRateLimit': True})
     markets = exchange.load_markets()
@@ -368,17 +387,23 @@ def scan_market():
         print(f"📂 Открытых ордеров/сделок: {len(state['trades'])}")
         update_open_trades(state, exchange, markets)
 
-    # 2) Проверяем торговое окно (08:00–00:00 МСК = 05:00–21:00 UTC)
-    # Текущий UTC час:
-    cur_hour_utc = now_utc.hour
-    if not (5 <= cur_hour_utc <= 20 or (cur_hour_utc == 21 and now_utc.minute <= 5)):
-        print(f"⏸️ Ночное время ({now_utc.strftime('%H:%M')} UTC / {cur_hour_utc+3:02d}:{now_utc.minute:02d} МСК), новые входы не ищем")
+    # 2) Проверяем 24-часовую паузу после 2 стопов подряд
+    pause_until = state.get('pause_until_ts', 0)
+    if now_ms < pause_until:
+        print(f"⏸️ Активна пауза 24ч после 2 стопов (до {fmt_msk(pause_until)}), новые входы не ищем")
         save_state(state)
         return
 
-    # 3) Проверяем лимит одновременных сделок
+    # 3) Проверяем торговое окно (08:00–00:00 МСК = 05:00–21:00 UTC)
+    cur_hour_utc = now_utc.hour
+    if not (5 <= cur_hour_utc <= 20 or (cur_hour_utc == 21 and now_utc.minute <= 5)):
+        print(f"⏸️ Ночное время ({now_utc.strftime('%H:%M')} UTC), новые входы не ищем")
+        save_state(state)
+        return
+
+    # 4) Проверяем лимит одновременных сделок
     if len(state['trades']) >= MAX_CONCURRENT:
-        print(f"⏸️ Достигнут лимит открытых сделок ({len(state['trades'])}/{MAX_CONCURRENT}), новые входы пропускаем")
+        print(f"⏸️ В работе уже есть сделка ({len(state['trades'])}/{MAX_CONCURRENT}), новые входы пропускаем")
         save_state(state)
         return
 
@@ -397,13 +422,11 @@ def scan_market():
             if df is None or len(df) < 5:
                 continue
 
-            # Последняя закрытая свеча H1:
             last = df.iloc[-1]
             prev = df.iloc[-2]
             bar_ts = int(last['ts'])
 
-            # Проверяем, что эта свеча закрылась недавно (не старше 75 минут)
-            age_min = (int(now_utc.timestamp() * 1000) - (bar_ts + H1_MS)) / 60000
+            age_min = (now_ms - (bar_ts + H1_MS)) / 60000
             if age_min > 75:
                 continue
 
@@ -412,20 +435,17 @@ def scan_market():
             prev_c = float(prev['C'])
             prev_kc_up, prev_kc_dn = float(prev['KC_UP']), float(prev['KC_DN'])
 
-            # Быстрый фильтр: есть ли вообще пробой на закрытом часе?
             is_bull_break = (c > kc_up and prev_c <= prev_kc_up)
             is_bear_break = (c < kc_dn and prev_c >= prev_kc_dn)
 
             if not (is_bull_break or is_bear_break):
                 continue
 
-            # Если пробой есть — запрашиваем старший тренд H4
             h4_info = fetch_h4_trend(exchange, ohlcv_symbol)
             if h4_info is None:
                 continue
             h4_trend, _, _ = h4_info
 
-            # ЛОНГ
             if is_bull_break:
                 if (ticker, 'ЛОНГ', bar_ts) in seen_keys:
                     continue
@@ -443,7 +463,6 @@ def scan_market():
                         'risk': risk, 'close_price': c, 'bar_ts': bar_ts,
                     })
 
-            # ШОРТ
             elif is_bear_break:
                 if (ticker, 'ШОРТ', bar_ts) in seen_keys:
                     continue
@@ -466,7 +485,7 @@ def scan_market():
 
     for sig in new_signals:
         if len(state['trades']) >= MAX_CONCURRENT:
-            print(f"⏭️ Пропуск {sig['ticker']}: лимит {MAX_CONCURRENT} сделок")
+            print(f"⏭️ Пропуск {sig['ticker']}: лимит {MAX_CONCURRENT} сделка")
             break
         if (sig['ticker'], sig['direction']) in open_keys:
             continue
@@ -485,7 +504,7 @@ def scan_market():
 ⏳ Лимитка активна: до 2 часов
 ⏰ {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}
 
-<i>Данные: {market_label} | H1 Keltner {KC_MULT} (макс. {MAX_CONCURRENT} сделки). Ордер активируется при откате до лимитника.</i>"""
+<i>Данные: {market_label} | H1 Keltner {KC_MULT} (макс. {MAX_CONCURRENT} сделка). Ордер активируется при откате до лимитника.</i>"""
         send_telegram(msg)
 
         state['trades'].append({
@@ -508,12 +527,12 @@ def scan_market():
             'ticker': sig['ticker'],
             'direction': sig['direction'],
             'bar_ts': sig['bar_ts'],
-            'ts': int(now_utc.timestamp() * 1000)
+            'ts': now_ms
         })
         open_keys.add((sig['ticker'], sig['direction']))
 
     if not new_signals:
-        print("📭 Пробоев канала Кельтнера по тренду H4 не найдено")
+        print("📭 Пробоев канала Кельтнера 2.5 по тренду H4 не найдено")
 
     save_state(state)
     print(f"💾 {STATE_FILE}: в работе {len(state['trades'])}/{MAX_CONCURRENT}, закрыто {state['stats']['n']}, суммарно {state['stats']['total_r']:+.2f}R")
