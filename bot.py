@@ -7,7 +7,7 @@ import sys
 import json
 from datetime import datetime, timezone
 
-# === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.2 | МАКС 2 СДЕЛКИ) ===
+# === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.2 | МАКС 4 СДЕЛКИ) ===
 TELEGRAM_TOKEN = os.environ.get('TELEGRAM_TOKEN')
 CHAT_ID = os.environ.get('CHAT_ID')
 
@@ -73,11 +73,16 @@ def load_state():
     return {
         'trades': [],
         'stats': {'n': 0, 'win': 0, 'be': 0, 'loss': 0, 'timeout': 0, 'miss': 0, 'total_r': 0.0},
-        'last_scan_h1_ts': 0,
+        'seen_signals': [],
     }
 
 
 def save_state(state):
+    # Очищаем старые сигналы (храним только за последние 3 дня)
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    cutoff = now_ms - 3 * 86400000
+    state['seen_signals'] = [s for s in state.get('seen_signals', []) if s.get('ts', 0) > cutoff]
+
     with open(STATE_FILE, 'w') as f:
         json.dump(state, f, ensure_ascii=False, indent=1)
 
@@ -89,7 +94,7 @@ def send_telegram(message):
     try:
         r = requests.post(url, json=payload, timeout=10)
         if r.status_code == 200:
-            print("✅ Отправлено")
+            print("✅ Отправлено в Telegram")
         else:
             print(f"❌ Telegram вернул {r.status_code}: {r.text}")
     except Exception as e:
@@ -150,13 +155,17 @@ def stats_line(state):
 
 # ---------- ДАННЫЕ И ИНДИКАТОРЫ ----------
 def fetch_h1_with_indicators(exchange, ohlcv_symbol):
-    h1_open_ms = current_bar_open_ms(H1_MS)
-    candles = exchange.fetch_ohlcv(ohlcv_symbol, '1h', limit=300)
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    current_h1_open = (now_ms // H1_MS) * H1_MS
+
+    candles = exchange.fetch_ohlcv(ohlcv_symbol, '1h', limit=150)
     if not candles:
         return None
     df = pd.DataFrame(candles, columns=['ts', 'O', 'H', 'L', 'C', 'V'])
-    df = df[df['ts'] < h1_open_ms].sort_values('ts').reset_index(drop=True)
-    if len(df) < 60:
+
+    # Отсекаем формирующийся бар: берём только те, что строго меньше текущего часа
+    df = df[df['ts'] < current_h1_open].sort_values('ts').reset_index(drop=True)
+    if len(df) < 50:
         return None
 
     tr = pd.concat([
@@ -173,13 +182,15 @@ def fetch_h1_with_indicators(exchange, ohlcv_symbol):
 
 def fetch_h4_trend(exchange, ohlcv_symbol):
     """Возвращает ('UP' / 'DOWN') строго по последнему закрытому H4 бару."""
-    h4_open_ms = current_bar_open_ms(H4_MS)
-    candles = exchange.fetch_ohlcv(ohlcv_symbol, '4h', limit=200)
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    current_h4_open = (now_ms // H4_MS) * H4_MS
+
+    candles = exchange.fetch_ohlcv(ohlcv_symbol, '4h', limit=100)
     if not candles:
         return None
     df = pd.DataFrame(candles, columns=['ts', 'O', 'H', 'L', 'C', 'V'])
-    df = df[df['ts'] < h4_open_ms].sort_values('ts').reset_index(drop=True)
-    if len(df) < 60:
+    df = df[df['ts'] < current_h4_open].sort_values('ts').reset_index(drop=True)
+    if len(df) < 50:
         return None
     ema20 = float(df['C'].ewm(span=20, adjust=False).mean().iloc[-1])
     ema50 = float(df['C'].ewm(span=50, adjust=False).mean().iloc[-1])
@@ -352,35 +363,28 @@ def scan_market():
     exchange = ccxt.okx({'enableRateLimit': True})
     markets = exchange.load_markets()
 
-    # 1) Проверяем открытые сделки (лимитники и трейлинг)
+    # 1) Всегда сопровождаем открытые позиции (лимитники и трейлинг)
     if state['trades']:
         print(f"📂 Открытых ордеров/сделок: {len(state['trades'])}")
         update_open_trades(state, exchange, markets)
 
-    # 2) Проверяем, закрылся ли новый час
-    last_closed_h1_open = current_bar_open_ms(H1_MS) - H1_MS
-    last_closed_hour_utc = datetime.fromtimestamp(last_closed_h1_open / 1000, tz=timezone.utc).hour
-
-    if last_closed_h1_open <= state.get('last_scan_h1_ts', 0):
-        print("⏭️ Текущий закрытый час уже просканирован, выходим")
+    # 2) Проверяем торговое окно (08:00–00:00 МСК = 05:00–21:00 UTC)
+    # Текущий UTC час:
+    cur_hour_utc = now_utc.hour
+    if not (5 <= cur_hour_utc <= 20 or (cur_hour_utc == 21 and now_utc.minute <= 5)):
+        print(f"⏸️ Ночное время ({now_utc.strftime('%H:%M')} UTC / {cur_hour_utc+3:02d}:{now_utc.minute:02d} МСК), новые входы не ищем")
         save_state(state)
         return
 
-    # Окно 08:00–00:00 МСК (час открытия 04:00..20:00 UTC)
-    if not (4 <= last_closed_hour_utc <= 20):
-        print(f"⏸️ Ночной период (час открытия {last_closed_hour_utc:02d}:00 UTC), новые входы не ищем")
-        state['last_scan_h1_ts'] = last_closed_h1_open
-        save_state(state)
-        return
-
+    # 3) Проверяем лимит одновременных сделок
     if len(state['trades']) >= MAX_CONCURRENT:
-        print(f"⏸️ Достигнут лимит одновременных сделок ({len(state['trades'])}/{MAX_CONCURRENT}), новые входы пропускаем")
-        state['last_scan_h1_ts'] = last_closed_h1_open
+        print(f"⏸️ Достигнут лимит открытых сделок ({len(state['trades'])}/{MAX_CONCURRENT}), новые входы пропускаем")
         save_state(state)
         return
 
-    print(f"📊 Выборка: {TESTED_TICKERS}")
+    print(f"📊 Сканируем {len(TESTED_TICKERS)} монет...")
     open_keys = {(t['ticker'], t['direction']) for t in state['trades']}
+    seen_keys = {(s['ticker'], s['direction'], s['bar_ts']) for s in state.get('seen_signals', [])}
     new_signals = []
 
     for ticker in TESTED_TICKERS:
@@ -393,23 +397,42 @@ def scan_market():
             if df is None or len(df) < 5:
                 continue
 
-            if int(df['ts'].iloc[-1]) != last_closed_h1_open:
-                continue
-
-            h4_info = fetch_h4_trend(exchange, ohlcv_symbol)
-            if h4_info is None:
-                continue
-            h4_trend, _, _ = h4_info
-
+            # Последняя закрытая свеча H1:
             last = df.iloc[-1]
             prev = df.iloc[-2]
+            bar_ts = int(last['ts'])
+
+            # Проверяем, что эта свеча закрылась недавно (не старше 75 минут)
+            age_min = (int(now_utc.timestamp() * 1000) - (bar_ts + H1_MS)) / 60000
+            if age_min > 75:
+                continue
+
             c, atr = float(last['C']), float(last['ATR'])
             kc_up, kc_dn = float(last['KC_UP']), float(last['KC_DN'])
             prev_c = float(prev['C'])
             prev_kc_up, prev_kc_dn = float(prev['KC_UP']), float(prev['KC_DN'])
 
-            # Пробой канала Кельтнера 2.2 ATR по тренду H4
-            if c > kc_up and prev_c <= prev_kc_up and h4_trend == 'UP':
+            # Быстрый фильтр: есть ли вообще пробой на закрытом часе?
+            is_bull_break = (c > kc_up and prev_c <= prev_kc_up)
+            is_bear_break = (c < kc_dn and prev_c >= prev_kc_dn)
+
+            if not (is_bull_break or is_bear_break):
+                continue
+
+            # Если пробой есть — запрашиваем старший тренд H4
+            h4_info = fetch_h4_trend(exchange, ohlcv_symbol)
+            if h4_info is None:
+                continue
+            h4_trend, _, _ = h4_info
+
+            # ЛОНГ
+            if is_bull_break:
+                if (ticker, 'ЛОНГ', bar_ts) in seen_keys:
+                    continue
+                if h4_trend != 'UP':
+                    print(f"   ℹ️ {ticker}: пробой вверх, но H4 тренд DOWN — отфильтровано")
+                    continue
+
                 entry = c - PULLBACK_ATR * atr
                 stop = c - STOP_ATR * atr
                 risk = entry - stop
@@ -417,10 +440,17 @@ def scan_market():
                     new_signals.append({
                         'ticker': ticker, 'ohlcv_symbol': ohlcv_symbol,
                         'direction': 'ЛОНГ', 'entry': entry, 'stop': stop,
-                        'risk': risk, 'close_price': c, 'ts': int(last['ts']),
+                        'risk': risk, 'close_price': c, 'bar_ts': bar_ts,
                     })
 
-            elif c < kc_dn and prev_c >= prev_kc_dn and h4_trend == 'DOWN':
+            # ШОРТ
+            elif is_bear_break:
+                if (ticker, 'ШОРТ', bar_ts) in seen_keys:
+                    continue
+                if h4_trend != 'DOWN':
+                    print(f"   ℹ️ {ticker}: пробой вниз, но H4 тренд UP — отфильтровано")
+                    continue
+
                 entry = c + PULLBACK_ATR * atr
                 stop = c + STOP_ATR * atr
                 risk = stop - entry
@@ -428,17 +458,17 @@ def scan_market():
                     new_signals.append({
                         'ticker': ticker, 'ohlcv_symbol': ohlcv_symbol,
                         'direction': 'ШОРТ', 'entry': entry, 'stop': stop,
-                        'risk': risk, 'close_price': c, 'ts': int(last['ts']),
+                        'risk': risk, 'close_price': c, 'bar_ts': bar_ts,
                     })
+
         except Exception as e:
             print(f"❌ Ошибка {ticker}: {e}")
 
     for sig in new_signals:
         if len(state['trades']) >= MAX_CONCURRENT:
-            print(f"⏭️ Пропуск {sig['ticker']}: достигнут лимит {MAX_CONCURRENT} одновременных сделок")
+            print(f"⏭️ Пропуск {sig['ticker']}: лимит {MAX_CONCURRENT} сделок")
             break
         if (sig['ticker'], sig['direction']) in open_keys:
-            print(f"⏭️ Пропуск: по {sig['ticker']} уже есть ордер/сделка")
             continue
 
         market_label = "OKX Swap" if sig['ohlcv_symbol'].endswith(':USDT') else "OKX"
@@ -457,6 +487,7 @@ def scan_market():
 
 <i>Данные: {market_label} | H1 Keltner {KC_MULT} (макс. {MAX_CONCURRENT} сделки). Ордер активируется при откате до лимитника.</i>"""
         send_telegram(msg)
+
         state['trades'].append({
             'ticker': sig['ticker'],
             'ohlcv_symbol': sig['ohlcv_symbol'],
@@ -469,16 +500,21 @@ def scan_market():
             'trail_atr': TRAIL_ATR,
             'active': False,
             'wait_bars': 0,
-            'open_ts': sig['ts'],
-            'last_ts': sig['ts'],
+            'open_ts': sig['bar_ts'],
+            'last_ts': sig['bar_ts'],
             'bars_held': 0,
+        })
+        state.setdefault('seen_signals', []).append({
+            'ticker': sig['ticker'],
+            'direction': sig['direction'],
+            'bar_ts': sig['bar_ts'],
+            'ts': int(now_utc.timestamp() * 1000)
         })
         open_keys.add((sig['ticker'], sig['direction']))
 
     if not new_signals:
-        print("📭 Новых сигналов пробоя Кельтнера не найдено")
+        print("📭 Пробоев канала Кельтнера по тренду H4 не найдено")
 
-    state['last_scan_h1_ts'] = last_closed_h1_open
     save_state(state)
     print(f"💾 {STATE_FILE}: в работе {len(state['trades'])}/{MAX_CONCURRENT}, закрыто {state['stats']['n']}, суммарно {state['stats']['total_r']:+.2f}R")
 
