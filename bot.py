@@ -9,7 +9,7 @@ import math
 import re
 from datetime import datetime, timezone
 
-# === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.5 | МАКС 1 | ПАУЗА 24Ч) ===
+# === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.5 | МАКС 1 | ПАУЗА 24Ч | АККУРАТНЫЙ ПРОБОЙ) ===
 TELEGRAM_TOKEN = os.environ.get('TELEGRAM_TOKEN')
 CHAT_ID = os.environ.get('CHAT_ID')
 
@@ -153,7 +153,6 @@ def process_telegram_commands(state):
             if not text:
                 continue
 
-            # Команда депозита: "/dep 1500", "депо 1500" или просто число "1500"
             m_dep = re.fullmatch(r'(?:/?dep(?:o|osit)?|деп(?:о|озит)?)\s+(\d+(?:[.,]\d+)?)', text)
             m_num = re.fullmatch(r'(\d+(?:[.,]\d+)?)', text)
             m_risk = re.fullmatch(r'(?:/?risk|риск)\s+(\d+(?:[.,]\d+)?)%?', text)
@@ -542,6 +541,7 @@ def scan_market():
                         'ticker': ticker, 'ohlcv_symbol': ohlcv_symbol,
                         'direction': 'ЛОНГ', 'entry': entry, 'stop': stop,
                         'risk': risk, 'close_price': c, 'bar_ts': bar_ts,
+                        'strength': (c - kc_up) / atr,
                     })
 
             elif is_bear_break:
@@ -559,10 +559,14 @@ def scan_market():
                         'ticker': ticker, 'ohlcv_symbol': ohlcv_symbol,
                         'direction': 'ШОРТ', 'entry': entry, 'stop': stop,
                         'risk': risk, 'close_price': c, 'bar_ts': bar_ts,
+                        'strength': (kc_dn - c) / atr,
                     })
 
         except Exception as e:
             print(f"❌ Ошибка {ticker}: {e}")
+
+    # Выбираем самый аккуратный пробой (без перегрева — минимальный выход за канал в ATR)
+    new_signals.sort(key=lambda s: s['strength'])
 
     dep = state.get('deposit', DEFAULT_DEPOSIT_USD)
     rk_pct = state.get('risk_pct', DEFAULT_RISK_PCT)
