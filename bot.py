@@ -5,6 +5,8 @@ import requests
 import os
 import sys
 import json
+import math
+import re
 from datetime import datetime, timezone
 
 # === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.5 | МАКС 1 | ПАУЗА 24Ч) ===
@@ -24,6 +26,10 @@ MAX_CONCURRENT = 1          # макс. 1 открытая сделка/орде
 PAUSE_AFTER_LOSSES = 2      # пауза после N убыточных сделок подряд
 PAUSE_HOURS = 24            # длительность паузы в часах
 TRAIL_NOTIFY_STEP_R = 0.30  # шаг уведомления о подтяжке стопа (в R)
+
+# Значения по умолчанию (меняются командами /dep и /risk прямо в Telegram)
+DEFAULT_DEPOSIT_USD = 1000.0
+DEFAULT_RISK_PCT = 2.0
 
 STATE_FILE = 'state.json'
 H1_MS = 60 * 60 * 1000
@@ -45,6 +51,14 @@ def fmt_price(price):
     if price < 100:
         return f"{price:.4f}"
     return f"{price:.2f}"
+
+
+def fmt_qty(qty):
+    if qty >= 100:
+        return f"{qty:,.0f}".replace(",", " ")
+    if qty >= 1:
+        return f"{qty:.2f}"
+    return f"{qty:.4f}"
 
 
 def fmt_msk(ts_ms):
@@ -74,6 +88,9 @@ def load_state():
                 st.setdefault('seen_signals', [])
                 st.setdefault('consec_losses', 0)
                 st.setdefault('pause_until_ts', 0)
+                st.setdefault('deposit', DEFAULT_DEPOSIT_USD)
+                st.setdefault('risk_pct', DEFAULT_RISK_PCT)
+                st.setdefault('tg_offset', 0)
                 return st
         except Exception as e:
             print(f"⚠️ {STATE_FILE} повреждён: {e}")
@@ -83,6 +100,9 @@ def load_state():
         'seen_signals': [],
         'consec_losses': 0,
         'pause_until_ts': 0,
+        'deposit': DEFAULT_DEPOSIT_USD,
+        'risk_pct': DEFAULT_RISK_PCT,
+        'tg_offset': 0,
     }
 
 
@@ -95,7 +115,7 @@ def save_state(state):
         json.dump(state, f, ensure_ascii=False, indent=1)
 
 
-# ---------- TELEGRAM И СТАТИСТИКА ----------
+# ---------- TELEGRAM, КОМАНДЫ И СТАТИСТИКА ----------
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     payload = {'chat_id': CHAT_ID, 'text': message, 'parse_mode': 'HTML'}
@@ -107,6 +127,66 @@ def send_telegram(message):
             print(f"❌ Telegram вернул {r.status_code}: {r.text}")
     except Exception as e:
         print(f"❌ Ошибка Telegram: {e}")
+
+
+def process_telegram_commands(state):
+    """Читает команды /dep, /risk, /status или просто число депозита из чата."""
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
+    params = {'offset': state.get('tg_offset', 0), 'timeout': 0}
+    try:
+        r = requests.get(url, params=params, timeout=10)
+        if r.status_code != 200:
+            return
+        data = r.json()
+        if not data.get('ok'):
+            return
+
+        for upd in data.get('result', []):
+            state['tg_offset'] = max(state.get('tg_offset', 0), upd['update_id'] + 1)
+            msg = upd.get('message')
+            if not msg:
+                continue
+            if str(msg.get('chat', {}).get('id', '')) != str(CHAT_ID):
+                continue
+
+            text = (msg.get('text') or '').strip().lower()
+            if not text:
+                continue
+
+            # Команда депозита: "/dep 1500", "депо 1500" или просто число "1500"
+            m_dep = re.fullmatch(r'(?:/?dep(?:o|osit)?|деп(?:о|озит)?)\s+(\d+(?:[.,]\d+)?)', text)
+            m_num = re.fullmatch(r'(\d+(?:[.,]\d+)?)', text)
+            m_risk = re.fullmatch(r'(?:/?risk|риск)\s+(\d+(?:[.,]\d+)?)%?', text)
+
+            if m_dep or m_num:
+                val = float((m_dep or m_num).group(1).replace(',', '.'))
+                if val >= 10:
+                    state['deposit'] = round(val, 2)
+                    risk_usd = state['deposit'] * (state['risk_pct'] / 100.0)
+                    send_telegram(f"✅ Депозит обновлён: <b>${state['deposit']:,.2f}</b>\n🎯 Риск {state['risk_pct']:g}% = <b>${risk_usd:.2f}</b> на сделку")
+                    print(f"💼 Новый депозит из TG: ${state['deposit']}")
+            elif m_risk:
+                val = float(m_risk.group(1).replace(',', '.'))
+                if 0.1 <= val <= 10.0:
+                    state['risk_pct'] = round(val, 2)
+                    risk_usd = state['deposit'] * (state['risk_pct'] / 100.0)
+                    send_telegram(f"✅ Риск обновлён: <b>{state['risk_pct']:g}%</b> (<b>${risk_usd:.2f}</b> от депо ${state['deposit']:,.2f})")
+                    print(f"🎯 Новый риск из TG: {state['risk_pct']}%")
+            elif text in ('/status', 'status', 'статус', '/start', '/help'):
+                risk_usd = state['deposit'] * (state['risk_pct'] / 100.0)
+                now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+                pause_str = f"⏸️ Пауза до {fmt_msk(state['pause_until_ts'])}" if now_ms < state.get('pause_until_ts', 0) else "🟢 Активен"
+                open_str = f"{state['trades'][0]['ticker']} {state['trades'][0]['direction']}" if state['trades'] else "нет"
+                send_telegram(
+                    f"ℹ️ <b>Статус бота</b>: {pause_str}\n"
+                    f"💼 Депозит: <b>${state['deposit']:,.2f}</b> | Риск: <b>{state['risk_pct']:g}%</b> (${risk_usd:.2f})\n"
+                    f"📂 Открытая сделка: {open_str}\n\n"
+                    f"<i>Команды:</i>\n"
+                    f"<code>/dep 1500</code> (или просто число) — задать депозит\n"
+                    f"<code>/risk 2</code> — задать риск в %"
+                )
+    except Exception as e:
+        print(f"⚠️ Ошибка чтения команд TG: {e}")
 
 
 def update_ticker_stats(state, ticker, status, r):
@@ -235,7 +315,6 @@ def update_open_trades(state, exchange, markets):
                 h, l, c, atr = float(row['H']), float(row['L']), float(row['C']), float(row['ATR'])
                 tr['last_ts'] = int(row['ts'])
 
-                # 1) Сделка в ожидании лимитника (PENDING)
                 if not tr.get('active', False):
                     tr['wait_bars'] = tr.get('wait_bars', 0) + 1
 
@@ -248,7 +327,7 @@ def update_open_trades(state, exchange, markets):
                         elif tr['wait_bars'] >= LIMIT_WAIT_BARS:
                             outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {LIMIT_WAIT_BARS} ч')
                             break
-                    else:  # ШОРТ
+                    else:
                         if h >= tr['entry']:
                             tr['active'] = True
                             if h >= tr['stop']:
@@ -261,7 +340,6 @@ def update_open_trades(state, exchange, markets):
                     if not tr.get('active', False):
                         continue
 
-                # 2) Сделка АКТИВНА: отслеживание трейлинг-стопа
                 tr['bars_held'] = tr.get('bars_held', 0) + 1
 
                 if tr['direction'] == 'ЛОНГ':
@@ -337,7 +415,6 @@ def update_open_trades(state, exchange, markets):
                     key = 'win' if status == 'WIN' else 'be' if status == 'BE' else 'loss'
                     s[key] += 1
 
-                # Логика 24-часовой паузы после 2 стопов подряд
                 pause_note = ""
                 if r <= 0:
                     state['consec_losses'] = state.get('consec_losses', 0) + 1
@@ -377,12 +454,16 @@ def update_open_trades(state, exchange, markets):
 def scan_market():
     now_utc = datetime.now(timezone.utc)
     now_ms = int(now_utc.timestamp() * 1000)
-    print(f"🔍 [CRYPTO H1 Keltner {KC_MULT} | Макс {MAX_CONCURRENT} | Пауза {PAUSE_HOURS}ч/{PAUSE_AFTER_LOSSES}ст] {now_utc.isoformat()}")
+    print(f"🔍 [CRYPTO H1 Keltner {KC_MULT} | Макс {MAX_CONCURRENT} | Пауза {PAUSE_HOURS}ч] {now_utc.isoformat()}")
     state = load_state()
+
+    # 0) Проверяем входящие команды (/dep, /risk, /status)
+    process_telegram_commands(state)
+
     exchange = ccxt.okx({'enableRateLimit': True})
     markets = exchange.load_markets()
 
-    # 1) Всегда сопровождаем открытые позиции (лимитники и трейлинг)
+    # 1) Сопровождаем открытые позиции
     if state['trades']:
         print(f"📂 Открытых ордеров/сделок: {len(state['trades'])}")
         update_open_trades(state, exchange, markets)
@@ -390,7 +471,7 @@ def scan_market():
     # 2) Проверяем 24-часовую паузу после 2 стопов подряд
     pause_until = state.get('pause_until_ts', 0)
     if now_ms < pause_until:
-        print(f"⏸️ Активна пауза 24ч после 2 стопов (до {fmt_msk(pause_until)}), новые входы не ищем")
+        print(f"⏸️ Активна пауза 24ч (до {fmt_msk(pause_until)}), новые входы не ищем")
         save_state(state)
         return
 
@@ -407,7 +488,7 @@ def scan_market():
         save_state(state)
         return
 
-    print(f"📊 Сканируем {len(TESTED_TICKERS)} монет...")
+    print(f"📊 Сканируем {len(TESTED_TICKERS)} монет (депо ${state['deposit']:,.0f}, риск {state['risk_pct']:g}%)...")
     open_keys = {(t['ticker'], t['direction']) for t in state['trades']}
     seen_keys = {(s['ticker'], s['direction'], s['bar_ts']) for s in state.get('seen_signals', [])}
     new_signals = []
@@ -483,12 +564,23 @@ def scan_market():
         except Exception as e:
             print(f"❌ Ошибка {ticker}: {e}")
 
+    dep = state.get('deposit', DEFAULT_DEPOSIT_USD)
+    rk_pct = state.get('risk_pct', DEFAULT_RISK_PCT)
+    risk_usd = dep * (rk_pct / 100.0)
+
     for sig in new_signals:
         if len(state['trades']) >= MAX_CONCURRENT:
             print(f"⏭️ Пропуск {sig['ticker']}: лимит {MAX_CONCURRENT} сделка")
             break
         if (sig['ticker'], sig['direction']) in open_keys:
             continue
+
+        coin_name = sig['ticker'].split('/')[0]
+        qty = risk_usd / sig['risk']
+        notional_usd = qty * sig['entry']
+        min_lev = max(1, math.ceil(notional_usd / dep)) if dep > 0 else 1
+        action_word = "Купить" if sig['direction'] == 'ЛОНГ' else "Продать"
+        lev_text = "без плеча (1x)" if notional_usd <= dep else f"плечо от {min_lev}x"
 
         market_label = "OKX Swap" if sig['ohlcv_symbol'].endswith(':USDT') else "OKX"
         dir_emoji = "📈" if sig['direction'] == 'ЛОНГ' else "📉"
@@ -501,10 +593,14 @@ def scan_market():
 💹 Закрытие часа: {fmt_price(sig['close_price'])}
 🛑 <b>Начальный стоп:</b> {fmt_price(sig['stop'])}
 🔄 <b>Трейлинг:</b> {TRAIL_ATR} ATR (бот пришлёт сдвиги)
+
+💼 <b>Позиция</b> (депо ${dep:,.0f} | риск {rk_pct:g}% = ${risk_usd:.2f}):
+📦 <b>{action_word}: {fmt_qty(qty)} {coin_name}</b> (~${notional_usd:,.0f} | {lev_text})
+
 ⏳ Лимитка активна: до 2 часов
 ⏰ {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}
 
-<i>Данные: {market_label} | H1 Keltner {KC_MULT} (макс. {MAX_CONCURRENT} сделка). Ордер активируется при откате до лимитника.</i>"""
+<i>Данные: {market_label} | H1 Keltner {KC_MULT}. Команды: /dep 1500, /risk 2</i>"""
         send_telegram(msg)
 
         state['trades'].append({
