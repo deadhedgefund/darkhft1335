@@ -372,19 +372,19 @@ def update_open_trades(state, exchange, markets):
                         if l <= tr['entry']:
                             tr['active'] = True
                             if l <= tr['stop']:
-                                outcome = ('LOSS', -1.0, 'стоп в свече активации')
+                                outcome = ('LOSS', -1.0, 'стоп в свече активации', tr['stop'])
                                 break
                         elif tr['wait_bars'] >= LIMIT_WAIT_BARS:
-                            outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {LIMIT_WAIT_BARS} ч')
+                            outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {LIMIT_WAIT_BARS} ч', None)
                             break
                     else:
                         if h >= tr['entry']:
                             tr['active'] = True
                             if h >= tr['stop']:
-                                outcome = ('LOSS', -1.0, 'стоп в свече активации')
+                                outcome = ('LOSS', -1.0, 'стоп в свече активации', tr['stop'])
                                 break
                         elif tr['wait_bars'] >= LIMIT_WAIT_BARS:
-                            outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {LIMIT_WAIT_BARS} ч')
+                            outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {LIMIT_WAIT_BARS} ч', None)
                             break
 
                     if not tr.get('active', False):
@@ -397,7 +397,7 @@ def update_open_trades(state, exchange, markets):
                         r_val = round((tr['stop'] - tr['entry']) / tr['risk'], 2)
                         status = 'WIN' if r_val > 0 else ('BE' if r_val == 0 else 'LOSS')
                         reason = f"трейлинг-стоп ({r_val:+.2f}R)" if r_val >= 0 else "стоп-лосс"
-                        outcome = (status, r_val, reason)
+                        outcome = (status, r_val, reason, tr['stop'])
                         break
                     tr['best'] = max(tr['best'], h)
                     tr['stop'] = max(tr['stop'], tr['best'] - trail_mult * atr)
@@ -406,7 +406,7 @@ def update_open_trades(state, exchange, markets):
                         r_val = round((tr['entry'] - tr['stop']) / tr['risk'], 2)
                         status = 'WIN' if r_val > 0 else ('BE' if r_val == 0 else 'LOSS')
                         reason = f"трейлинг-стоп ({r_val:+.2f}R)" if r_val >= 0 else "стоп-лосс"
-                        outcome = (status, r_val, reason)
+                        outcome = (status, r_val, reason, tr['stop'])
                         break
                     tr['best'] = min(tr['best'], l)
                     tr['stop'] = min(tr['stop'], tr['best'] + trail_mult * atr)
@@ -414,7 +414,7 @@ def update_open_trades(state, exchange, markets):
                 if tr['bars_held'] >= MAX_HOLD_BARS:
                     r_val = round(((c - tr['entry']) / tr['risk'] if tr['direction'] == 'ЛОНГ' else (tr['entry'] - c) / tr['risk']), 2)
                     status = 'WIN' if r_val > 0 else ('BE' if r_val == 0 else 'LOSS')
-                    outcome = ('TIMEOUT', r_val, f"таймаут H1 ({r_val:+.2f}R)")
+                    outcome = ('TIMEOUT', r_val, f"таймаут H1 ({r_val:+.2f}R)", c)
                     break
 
             if outcome is None:
@@ -439,7 +439,7 @@ def update_open_trades(state, exchange, markets):
                 still_open.append(tr)
                 continue
 
-            status, r, reason = outcome
+            status, r, reason, exit_price = outcome
             s = state['stats']
             state['pending_calc'] = None
 
@@ -485,6 +485,7 @@ def update_open_trades(state, exchange, markets):
 
 💰 {tr['ticker']} | {tr['direction']}
 📍 Вход (лимитник): {fmt_price(tr['entry'])}
+🚪 Выход: {fmt_price(exit_price)}
 🏁 Причина: {reason}
 ⏱️ В сделке: {bars_open} свечей ({bars_open}.0 ч)
 
