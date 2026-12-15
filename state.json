@@ -5,7 +5,7 @@
    "ohlcv_symbol": "SUI/USDT",
    "direction": "ШОРТ",
    "entry": 0.5604,
-   "stop": 0.5535142857142857,
+   "stop": 0.5533214285714286,
    "notified_stop": 0.5535142857142857,
    "best": 0.5341,
    "risk": 0.010800000000000032,
@@ -13,8 +13,8 @@
    "active": true,
    "wait_bars": 1,
    "open_ts": 1797278400000,
-   "last_ts": 1797314400000,
-   "bars_held": 10
+   "last_ts": 1797318000000,
+   "bars_held": 11
   }
  ],
  "stats": {
