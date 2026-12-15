@@ -1,30 +1,13 @@
 {
- "trades": [
-  {
-   "ticker": "SUI/USDT",
-   "ohlcv_symbol": "SUI/USDT",
-   "direction": "ШОРТ",
-   "entry": 0.5604,
-   "stop": 0.5499928571428572,
-   "notified_stop": 0.5499928571428572,
-   "best": 0.5321,
-   "risk": 0.010800000000000032,
-   "trail_atr": 3.0,
-   "active": true,
-   "wait_bars": 1,
-   "open_ts": 1797278400000,
-   "last_ts": 1797332400000,
-   "bars_held": 15
-  }
- ],
+ "trades": [],
  "stats": {
-  "n": 0,
-  "win": 0,
+  "n": 1,
+  "win": 1,
   "be": 0,
   "loss": 0,
   "timeout": 0,
   "miss": 0,
-  "total_r": 0.0
+  "total_r": 0.96
  },
  "seen_signals": [
   {
@@ -39,5 +22,15 @@
  "deposit": 600.0,
  "risk_pct": 2.0,
  "tg_offset": 235505076,
- "pending_calc": null
+ "pending_calc": null,
+ "by_ticker": {
+  "SUI/USDT": {
+   "n": 1,
+   "pos": 1,
+   "win": 1,
+   "be": 0,
+   "loss": 0,
+   "total_r": 0.96
+  }
+ }
 }
