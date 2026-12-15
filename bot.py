@@ -432,7 +432,6 @@ def update_open_trades(state, exchange, markets):
 💰 <b>{tr['ticker']}</b> | {tr['direction']}
 📍 Вход (лимитник): {fmt_price(tr['entry'])}
 🛡️ <b>Передвинуть стоп на:</b> {fmt_price(tr['stop'])}
-📈 Макс. в сделке: {fmt_price(tr['best'])}
 ⏱️ В сделке: {tr['bars_held']} ч"""
                         send_telegram(msg_trail)
                         print(f"🔄 Trail {tr['ticker']} {tr['direction']} → стоп {fmt_price(tr['stop'])}")
@@ -664,7 +663,6 @@ def scan_market():
         })
         open_keys.add((sig['ticker'], sig['direction']))
 
-        # Сразу спрашиваем депозит и ждём ответ 2.5 минуты
         send_telegram("💵 Введите размер вашего депозита:")
         wait_for_deposit_reply(state, calc_info, WAIT_DEPOSIT_SEC)
 
