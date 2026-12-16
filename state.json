@@ -1,5 +1,22 @@
 {
- "trades": [],
+ "trades": [
+  {
+   "ticker": "ETH/USDT",
+   "ohlcv_symbol": "ETH/USDT",
+   "direction": "ШОРТ",
+   "entry": 1341.7631428571428,
+   "stop": 1371.4914285714287,
+   "notified_stop": 1371.4914285714287,
+   "best": 1341.7631428571428,
+   "risk": 29.728285714285903,
+   "trail_atr": 3.0,
+   "active": false,
+   "wait_bars": 0,
+   "open_ts": 1797429600000,
+   "last_ts": 1797429600000,
+   "bars_held": 0
+  }
+ ],
  "stats": {
   "n": 1,
   "win": 1,
@@ -15,13 +32,19 @@
    "direction": "ШОРТ",
    "bar_ts": 1797278400000,
    "ts": 1797282150096
+  },
+  {
+   "ticker": "ETH/USDT",
+   "direction": "ШОРТ",
+   "bar_ts": 1797429600000,
+   "ts": 1797433390472
   }
  ],
  "consec_losses": 0,
  "pause_until_ts": 0,
- "deposit": 600.0,
+ "deposit": 1020.0,
  "risk_pct": 2.0,
- "tg_offset": 235505076,
+ "tg_offset": 235505077,
  "pending_calc": null,
  "by_ticker": {
   "SUI/USDT": {
