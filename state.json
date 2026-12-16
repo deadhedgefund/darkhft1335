@@ -51,13 +51,8 @@
  "pause_until_ts": 0,
  "deposit": 1020.0,
  "risk_pct": 2.0,
- "tg_offset": 235505077,
- "pending_calc": {
-  "ticker": "SOL/USDT",
-  "coin": "SOL",
-  "risk": 1.1429999999999936,
-  "ts": 1797445088821
- },
+ "tg_offset": 235505078,
+ "pending_calc": null,
  "by_ticker": {
   "SUI/USDT": {
    "n": 1,
