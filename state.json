@@ -7,15 +7,15 @@
    "entry": 53.227000000000004,
    "stop": 54.37,
    "notified_stop": 54.37,
-   "best": 53.227000000000004,
+   "best": 52.97,
    "risk": 1.1429999999999936,
    "trail_atr": 3.0,
-   "active": false,
-   "wait_bars": 0,
+   "active": true,
+   "wait_bars": 1,
    "max_away_r": 0.0,
    "open_ts": 1797440400000,
-   "last_ts": 1797440400000,
-   "bars_held": 0
+   "last_ts": 1797444000000,
+   "bars_held": 1
   }
  ],
  "stats": {
