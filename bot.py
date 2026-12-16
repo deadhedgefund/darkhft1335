@@ -30,7 +30,7 @@ TRAIL_NOTIFY_STEP_R = 0.30  # шаг уведомления о подтяжке 
 
 DEFAULT_DEPOSIT_USD = 1000.0
 DEFAULT_RISK_PCT = 2.5      # ровно 2.5% риска на сделку (под результат 85,997$)
-WAIT_DEPOSIT_SEC = 150      # сколько секунд ждать ваш ответ с депозитом сразу после сигнала
+WAIT_DEPOSIT_SEC = 60       # быстрое ожидание прямого ответа сразу после сигнала
 
 STATE_FILE = 'state.json'
 H1_MS = 60 * 60 * 1000
@@ -139,7 +139,7 @@ def calc_qty_text(dep, risk_pct, sig_risk, coin_name):
 
 
 def process_telegram_commands(state):
-    """Обрабатывает ответы с депозитом (если прислали позже) и команды /risk, /status."""
+    """Читает входящие сообщения и команды (/risk, /status или просто число депозита)."""
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
     params = {'offset': state.get('tg_offset', 0), 'timeout': 0}
     try:
@@ -169,9 +169,9 @@ def process_telegram_commands(state):
                 if val >= 10:
                     state['deposit'] = round(val, 2)
                     pcalc = state.get('pending_calc')
+                    # Бот помнит последнюю монету все 12 часов, пока активна лимитка!
                     if pcalc and (now_ms - pcalc.get('ts', 0)) <= LIMIT_WAIT_BARS * 3600 * 1000:
-                        send_telegram(calc_qty_text(state['deposit'], state['risk_pct'], pcalc['risk'], pcalc['coin']))
-                        state['pending_calc'] = None
+                        send_telegram(calc_qty_text(state['deposit'], state.get('risk_pct', DEFAULT_RISK_PCT), pcalc['risk'], pcalc['coin']))
                     else:
                         send_telegram(f"✅ Депозит сохранён: <b>${state['deposit']:,.2f}</b> (риск {state['risk_pct']:g}%)")
             elif m_risk:
@@ -192,16 +192,16 @@ def process_telegram_commands(state):
 
 
 def wait_for_deposit_reply(state, calc_info, wait_sec=WAIT_DEPOSIT_SEC):
-    """Ждёт ответ с суммой депозита сразу после сигнала и моментально считает объём."""
+    """Опрашивает Telegram и ждёт ответ прямо сейчас — отвечает мгновенно!"""
     deadline = time.time() + wait_sec
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
-    print(f"⏳ Ждём ввод депозита в Telegram (до {wait_sec} сек)...")
+    print(f"⏳ Ждём прямой ответ с депозитом ({wait_sec} сек)...")
 
     while time.time() < deadline:
         rem = int(deadline - time.time())
         if rem <= 0:
             break
-        poll_timeout = min(15, rem)
+        poll_timeout = min(5, rem)
         try:
             r = requests.get(
                 url,
@@ -209,11 +209,11 @@ def wait_for_deposit_reply(state, calc_info, wait_sec=WAIT_DEPOSIT_SEC):
                 timeout=poll_timeout + 5,
             )
             if r.status_code != 200:
-                time.sleep(2)
+                time.sleep(1)
                 continue
             data = r.json()
             if not data.get('ok'):
-                time.sleep(2)
+                time.sleep(1)
                 continue
 
             for upd in data.get('result', []):
@@ -228,15 +228,14 @@ def wait_for_deposit_reply(state, calc_info, wait_sec=WAIT_DEPOSIT_SEC):
                     val = float(m_num.group(1).replace(',', '.'))
                     if val >= 10:
                         state['deposit'] = round(val, 2)
-                        state['pending_calc'] = None
                         send_telegram(calc_qty_text(state['deposit'], state.get('risk_pct', DEFAULT_RISK_PCT), calc_info['risk'], calc_info['coin']))
-                        print(f"📦 Отправлен расчёт позиции для депо ${state['deposit']}")
+                        print(f"📦 Моментально отправлен расчёт позиции для депо ${state['deposit']}")
                         return True
         except Exception as e:
             print(f"⚠️ Ошибка ожидания депозита: {e}")
-            time.sleep(2)
+            time.sleep(1)
 
-    print("⌛ Ответ с депозитом пока не поступил, ждём в следующем запуске")
+    print("⌛ Прямой ответ не поступил. Если напишете позже — бот ответит в следующем запуске.")
     return False
 
 
@@ -366,7 +365,6 @@ def update_open_trades(state, exchange, markets):
                 h, l, c, atr = float(row['H']), float(row['L']), float(row['C']), float(row['ATR'])
                 tr['last_ts'] = int(row['ts'])
 
-                # 1) Сделка в ожидании лимитника (PENDING)
                 if not tr.get('active', False):
                     tr['wait_bars'] = tr.get('wait_bars', 0) + 1
 
@@ -404,7 +402,6 @@ def update_open_trades(state, exchange, markets):
                     if not tr.get('active', False):
                         continue
 
-                # 2) Сделка АКТИВНА: трейлинг-стоп
                 tr['bars_held'] = tr.get('bars_held', 0) + 1
 
                 if tr['direction'] == 'ЛОНГ':
@@ -523,7 +520,7 @@ def scan_market():
     print(f"🔍 [CRYPTO H1 Keltner {KC_MULT} | Макс {MAX_CONCURRENT} | Пауза {PAUSE_HOURS}ч] {now_utc.isoformat()}")
     state = load_state()
 
-    # 0) Проверяем входящие ответы/команды в Telegram
+    # 0) Проверяем входящие команды (/risk, /status или ответ с депозитом)
     process_telegram_commands(state)
 
     exchange = ccxt.okx({'enableRateLimit': True})
@@ -632,7 +629,6 @@ def scan_market():
         except Exception as e:
             print(f"❌ Ошибка {ticker}: {e}")
 
-    # Выбираем самый аккуратный пробой (без перегрева)
     new_signals.sort(key=lambda s: s['strength'])
 
     for sig in new_signals:
@@ -682,6 +678,7 @@ def scan_market():
         open_keys.add((sig['ticker'], sig['direction']))
 
         send_telegram("💵 Введите размер вашего депозита:")
+        save_state(state)
         wait_for_deposit_reply(state, calc_info, WAIT_DEPOSIT_SEC)
 
     if not new_signals:
