@@ -11,9 +11,9 @@
    "risk": 29.728285714285903,
    "trail_atr": 3.0,
    "active": false,
-   "wait_bars": 0,
+   "wait_bars": 1,
    "open_ts": 1797429600000,
-   "last_ts": 1797429600000,
+   "last_ts": 1797433200000,
    "bars_held": 0
   }
  ],
