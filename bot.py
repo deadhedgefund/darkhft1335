@@ -9,7 +9,7 @@ import time
 import re
 from datetime import datetime, timezone
 
-# === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.5 | МАКС 1 | ПАУЗА 24Ч) ===
+# === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.5 | МАКС 1 | ПАУЗА 24Ч | 85,997$) ===
 TELEGRAM_TOKEN = os.environ.get('TELEGRAM_TOKEN')
 CHAT_ID = os.environ.get('CHAT_ID')
 
@@ -19,7 +19,8 @@ KC_MULT = 2.5               # ширина канала Кельтнера = EMA
 PULLBACK_ATR = 0.2          # лимитка на микро-откат 0.2 ATR от закрытия часа
 STOP_ATR = 2.0              # начальный стоп 2.0 ATR от закрытия часа
 TRAIL_ATR = 3.0             # трейлинг 3.0 ATR от лучшего хая/лоя
-LIMIT_WAIT_BARS = 2         # лимитка ждёт исполнения до 2 часов
+LIMIT_WAIT_BARS = 12        # макс. жизнь лимитки: 12 часов
+LIMIT_CANCEL_AWAY_R = 1.5   # отмена лимитки, если цена ушла > 1.5R без нас
 MIN_RISK_PCT = 0.003        # мин. риск 0.3%
 MAX_HOLD_BARS = 180         # макс. удержание ~7.5 суток
 MAX_CONCURRENT = 1          # макс. 1 открытая сделка/ордер одновременно
@@ -28,7 +29,7 @@ PAUSE_HOURS = 24            # длительность паузы в часах
 TRAIL_NOTIFY_STEP_R = 0.30  # шаг уведомления о подтяжке стопа (в R)
 
 DEFAULT_DEPOSIT_USD = 1000.0
-DEFAULT_RISK_PCT = 2.0
+DEFAULT_RISK_PCT = 2.5      # ровно 2.5% риска на сделку (под результат 85,997$)
 WAIT_DEPOSIT_SEC = 150      # сколько секунд ждать ваш ответ с депозитом сразу после сигнала
 
 STATE_FILE = 'state.json'
@@ -168,7 +169,7 @@ def process_telegram_commands(state):
                 if val >= 10:
                     state['deposit'] = round(val, 2)
                     pcalc = state.get('pending_calc')
-                    if pcalc and (now_ms - pcalc.get('ts', 0)) <= 2 * 3600 * 1000:
+                    if pcalc and (now_ms - pcalc.get('ts', 0)) <= LIMIT_WAIT_BARS * 3600 * 1000:
                         send_telegram(calc_qty_text(state['deposit'], state['risk_pct'], pcalc['risk'], pcalc['coin']))
                         state['pending_calc'] = None
                     else:
@@ -260,7 +261,7 @@ def stats_line(state):
         return "📊 Статистика: закрытых сделок пока нет"
 
     bt = state.get('by_ticker', {})
-    header = f"{'Монета':<6} {'Сд':>2} {'+':>2} {'BE':>2} {'-':>2} {'WR%':>4} {'Итог':>7}"
+    header = f"{'Монета':<6} {'Сд':>2} {'+':>2} {'BE':>2} {'-':>2} {'WR%':>4} {'Итог':>8}"
     sep = "-" * len(header)
     lines = [header, sep]
 
@@ -272,7 +273,7 @@ def stats_line(state):
         label = k.replace('/USDT', '')[:6]
         wr = round(row['pos'] / row['n'] * 100)
         lines.append(
-            f"{label:<6} {row['n']:>2} {row['pos']:>2} {row['be']:>2} {row['loss']:>2} {wr:>3}% {row['total_r']:>+6.1f}R"
+            f"{label:<6} {row['n']:>2} {row['pos']:>2} {row['be']:>2} {row['loss']:>2} {wr:>3}% {row['total_r']:>+7.2f}R"
         )
         sum_pos += row['pos']
         sum_win += row['win']
@@ -282,13 +283,13 @@ def stats_line(state):
     tot_loss = max(0, s['n'] - tot_pos - s['be'])
     tot_wr = round(tot_pos / s['n'] * 100) if s['n'] > 0 else 0
     lines.append(
-        f"{'ИТОГО':<6} {s['n']:>2} {tot_pos:>2} {s['be']:>2} {tot_loss:>2} {tot_wr:>3}% {s['total_r']:>+6.1f}R"
+        f"{'ИТОГО':<6} {s['n']:>2} {tot_pos:>2} {s['be']:>2} {tot_loss:>2} {tot_wr:>3}% {s['total_r']:>+7.2f}R"
     )
 
     ev = s['total_r'] / s['n'] if s['n'] > 0 else 0.0
     table_str = "\n".join(lines)
     return (f"<pre>{table_str}</pre>\n"
-            f"💰 Суммарно: {s['total_r']:+.1f}R | EV: {ev:+.2f}R")
+            f"💰 Суммарно: {s['total_r']:+.2f}R | EV: {ev:+.2f}R")
 
 
 # ---------- ДАННЫЕ И ИНДИКАТОРЫ ----------
@@ -365,6 +366,7 @@ def update_open_trades(state, exchange, markets):
                 h, l, c, atr = float(row['H']), float(row['L']), float(row['C']), float(row['ATR'])
                 tr['last_ts'] = int(row['ts'])
 
+                # 1) Сделка в ожидании лимитника (PENDING)
                 if not tr.get('active', False):
                     tr['wait_bars'] = tr.get('wait_bars', 0) + 1
 
@@ -374,22 +376,35 @@ def update_open_trades(state, exchange, markets):
                             if l <= tr['stop']:
                                 outcome = ('LOSS', -1.0, 'стоп в свече активации', tr['stop'])
                                 break
-                        elif tr['wait_bars'] >= LIMIT_WAIT_BARS:
-                            outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {LIMIT_WAIT_BARS} ч', None)
-                            break
+                        else:
+                            away_r = (h - tr['entry']) / tr['risk']
+                            tr['max_away_r'] = max(tr.get('max_away_r', 0.0), away_r)
+                            if tr['max_away_r'] >= LIMIT_CANCEL_AWAY_R:
+                                outcome = ('MISS', 0.0, f'цена ушла >{LIMIT_CANCEL_AWAY_R:g}R без нас', None)
+                                break
+                            if tr['wait_bars'] >= LIMIT_WAIT_BARS:
+                                outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {LIMIT_WAIT_BARS} ч', None)
+                                break
                     else:
                         if h >= tr['entry']:
                             tr['active'] = True
                             if h >= tr['stop']:
                                 outcome = ('LOSS', -1.0, 'стоп в свече активации', tr['stop'])
                                 break
-                        elif tr['wait_bars'] >= LIMIT_WAIT_BARS:
-                            outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {LIMIT_WAIT_BARS} ч', None)
-                            break
+                        else:
+                            away_r = (tr['entry'] - l) / tr['risk']
+                            tr['max_away_r'] = max(tr.get('max_away_r', 0.0), away_r)
+                            if tr['max_away_r'] >= LIMIT_CANCEL_AWAY_R:
+                                outcome = ('MISS', 0.0, f'цена ушла >{LIMIT_CANCEL_AWAY_R:g}R без нас', None)
+                                break
+                            if tr['wait_bars'] >= LIMIT_WAIT_BARS:
+                                outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {LIMIT_WAIT_BARS} ч', None)
+                                break
 
                     if not tr.get('active', False):
                         continue
 
+                # 2) Сделка АКТИВНА: трейлинг-стоп
                 tr['bars_held'] = tr.get('bars_held', 0) + 1
 
                 if tr['direction'] == 'ЛОНГ':
@@ -617,6 +632,7 @@ def scan_market():
         except Exception as e:
             print(f"❌ Ошибка {ticker}: {e}")
 
+    # Выбираем самый аккуратный пробой (без перегрева)
     new_signals.sort(key=lambda s: s['strength'])
 
     for sig in new_signals:
@@ -652,6 +668,7 @@ def scan_market():
             'trail_atr': TRAIL_ATR,
             'active': False,
             'wait_bars': 0,
+            'max_away_r': 0.0,
             'open_ts': sig['bar_ts'],
             'last_ts': sig['bar_ts'],
             'bars_held': 0,
