@@ -1,31 +1,13 @@
 {
- "trades": [
-  {
-   "ticker": "SOL/USDT",
-   "ohlcv_symbol": "SOL/USDT",
-   "direction": "ШОРТ",
-   "entry": 53.227000000000004,
-   "stop": 54.37,
-   "notified_stop": 54.37,
-   "best": 52.97,
-   "risk": 1.1429999999999936,
-   "trail_atr": 3.0,
-   "active": true,
-   "wait_bars": 1,
-   "max_away_r": 0.0,
-   "open_ts": 1797440400000,
-   "last_ts": 1797451200000,
-   "bars_held": 3
-  }
- ],
+ "trades": [],
  "stats": {
-  "n": 1,
+  "n": 2,
   "win": 1,
   "be": 0,
-  "loss": 0,
+  "loss": 1,
   "timeout": 0,
   "miss": 1,
-  "total_r": 0.96
+  "total_r": -0.04
  },
  "seen_signals": [
   {
@@ -47,7 +29,7 @@
    "ts": 1797445088821
   }
  ],
- "consec_losses": 0,
+ "consec_losses": 1,
  "pause_until_ts": 0,
  "deposit": 1020.0,
  "risk_pct": 2.0,
@@ -61,6 +43,14 @@
    "be": 0,
    "loss": 0,
    "total_r": 0.96
+  },
+  "SOL/USDT": {
+   "n": 1,
+   "pos": 0,
+   "win": 0,
+   "be": 0,
+   "loss": 1,
+   "total_r": -1.0
   }
  }
 }
