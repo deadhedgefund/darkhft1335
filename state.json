@@ -1,5 +1,23 @@
 {
- "trades": [],
+ "trades": [
+  {
+   "ticker": "UNI/USDT",
+   "ohlcv_symbol": "UNI/USDT",
+   "direction": "ЛОНГ",
+   "entry": 4.225514285714286,
+   "stop": 4.122142857142857,
+   "notified_stop": 4.122142857142857,
+   "best": 4.225514285714286,
+   "risk": 0.10337142857142823,
+   "trail_atr": 3.0,
+   "active": false,
+   "wait_bars": 0,
+   "max_away_r": 0.0,
+   "open_ts": 1797620400000,
+   "last_ts": 1797620400000,
+   "bars_held": 0
+  }
+ ],
  "stats": {
   "n": 2,
   "win": 1,
@@ -21,14 +39,25 @@
    "direction": "ШОРТ",
    "bar_ts": 1797440400000,
    "ts": 1797445088821
+  },
+  {
+   "ticker": "UNI/USDT",
+   "direction": "ЛОНГ",
+   "bar_ts": 1797620400000,
+   "ts": 1797625096344
   }
  ],
  "consec_losses": 1,
  "pause_until_ts": 0,
- "deposit": 1020.0,
+ "deposit": 1000.0,
  "risk_pct": 2.0,
- "tg_offset": 235505078,
- "pending_calc": null,
+ "tg_offset": 235505079,
+ "pending_calc": {
+  "ticker": "UNI/USDT",
+  "coin": "UNI",
+  "risk": 0.10337142857142823,
+  "ts": 1797625096344
+ },
  "by_ticker": {
   "SUI/USDT": {
    "n": 1,
