@@ -11,12 +11,6 @@
  },
  "seen_signals": [
   {
-   "ticker": "SUI/USDT",
-   "direction": "ШОРТ",
-   "bar_ts": 1797278400000,
-   "ts": 1797282150096
-  },
-  {
    "ticker": "ETH/USDT",
    "direction": "ШОРТ",
    "bar_ts": 1797429600000,
