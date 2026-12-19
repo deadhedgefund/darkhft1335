@@ -62,6 +62,19 @@ def fmt_qty(qty):
     return f"{qty:.4f}"
 
 
+def fmt_hours(n):
+    n = int(n)
+    if 11 <= (n % 100) <= 14:
+        word = "часов"
+    elif n % 10 == 1:
+        word = "час"
+    elif n % 10 in (2, 3, 4):
+        word = "часа"
+    else:
+        word = "часов"
+    return f"{n} {word}"
+
+
 def fmt_msk(ts_ms):
     return datetime.fromtimestamp(ts_ms / 1000 + 3 * 3600, tz=timezone.utc).strftime('%d.%m %H:%M МСК')
 
@@ -380,7 +393,7 @@ def update_open_trades(state, exchange, markets):
                                 outcome = ('MISS', 0.0, f'цена ушла >{LIMIT_CANCEL_AWAY_R:g}R без нас', None)
                                 break
                             if tr['wait_bars'] >= LIMIT_WAIT_BARS:
-                                outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {LIMIT_WAIT_BARS} ч', None)
+                                outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {fmt_hours(LIMIT_WAIT_BARS)}', None)
                                 break
                     else:
                         if h >= tr['entry']:
@@ -395,7 +408,7 @@ def update_open_trades(state, exchange, markets):
                                 outcome = ('MISS', 0.0, f'цена ушла >{LIMIT_CANCEL_AWAY_R:g}R без нас', None)
                                 break
                             if tr['wait_bars'] >= LIMIT_WAIT_BARS:
-                                outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {LIMIT_WAIT_BARS} ч', None)
+                                outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {fmt_hours(LIMIT_WAIT_BARS)}', None)
                                 break
 
                     if not tr.get('active', False):
@@ -444,7 +457,7 @@ def update_open_trades(state, exchange, markets):
 📊 Направление: <b>{tr['direction']}</b>
 📍 Вход: {fmt_price(tr['entry'])}
 🛡️ <b>Перенести стоп на:</b> {fmt_price(tr['stop'])}
-⏱️ В сделке: {tr['bars_held']} ч"""
+⏱️ В сделке: {fmt_hours(tr['bars_held'])}"""
                         send_telegram(msg_trail)
                         print(f"🔄 Trail {tr['ticker']} {tr['direction']} → стоп {fmt_price(tr['stop'])}")
 
@@ -501,7 +514,7 @@ def update_open_trades(state, exchange, markets):
 📍 Вход: {fmt_price(tr['entry'])}
 🚪 Выход: {fmt_price(exit_price)}
 🏁 Причина: {reason}
-⏱️ В сделке: {bars_open} свечей ({bars_open}.0 ч)
+⏱️ В сделке: {fmt_hours(bars_open)}
 
 {stats_line(state)}{pause_note}"""
 
@@ -641,10 +654,7 @@ def scan_market():
             continue
 
         coin_name = sig['ticker'].split('/')[0]
-        dir_emoji = "📈" if sig['direction'] == 'ЛОНГ' else "📉"
-        msg = f"""{dir_emoji} <b>KELTNER BREAKOUT [H1]</b>
-
-💰 Монета: <b>{sig['ticker']}</b>
+        msg = f"""💰 Монета: <b>{sig['ticker']}</b>
 📊 Направление: <b>{sig['direction']}</b>
 
 📍 Вход: {fmt_price(sig['entry'])}
