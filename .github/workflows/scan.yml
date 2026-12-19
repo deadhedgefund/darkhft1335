@@ -1,8 +1,8 @@
-name: Squeeze Breakout Scanner (OKX H1)
+name: Keltner Breakout Scanner (OKX H1)
 
 on:
   workflow_dispatch:
-  
+
 permissions:
   contents: write
 
@@ -28,6 +28,7 @@ jobs:
       run: python bot.py
 
     - name: Commit state
+      if: always()
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
