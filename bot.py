@@ -440,8 +440,8 @@ def update_open_trades(state, exchange, markets):
                         tr['notified_stop'] = tr['stop']
                         msg_trail = f"""🔄 <b>ПЕРЕНЕСТИ СТОП</b>
 
-💰 Монета: <b>{tr['ticker']}</b> 
-📊 Направление: {sig['direction']}
+💰 Монета: <b>{tr['ticker']}</b>
+📊 Направление: <b>{tr['direction']}</b>
 📍 Вход: {fmt_price(tr['entry'])}
 🛡️ <b>Перенести стоп на:</b> {fmt_price(tr['stop'])}
 ⏱️ В сделке: {tr['bars_held']} ч"""
@@ -459,8 +459,8 @@ def update_open_trades(state, exchange, markets):
                 s['miss'] = s.get('miss', 0) + 1
                 msg = f"""⏸️ <b>ПРОМАХ: лимитник не исполнился</b>
 
-💰 {tr['ticker']}
-📊 Направление: {sig['direction']}
+💰 Монета: <b>{tr['ticker']}</b>
+📊 Направление: <b>{tr['direction']}</b>
 📍 Ордер на откат: {fmt_price(tr['entry'])}
 🏁 Причина: {reason}
 💵 Убытка нет
@@ -496,8 +496,8 @@ def update_open_trades(state, exchange, markets):
 
                 msg = f"""{emoji} <b>СДЕЛКА ЗАКРЫТА: {title_st}</b>
 
-💰 {tr['ticker']} 
-📊 Направление: {sig['direction']}
+💰 Монета: <b>{tr['ticker']}</b>
+📊 Направление: <b>{tr['direction']}</b>
 📍 Вход: {fmt_price(tr['entry'])}
 🚪 Выход: {fmt_price(exit_price)}
 🏁 Причина: {reason}
