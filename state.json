@@ -5,7 +5,7 @@
    "ohlcv_symbol": "UNI/USDT",
    "direction": "ЛОНГ",
    "entry": 4.225514285714286,
-   "stop": 4.340357142857143,
+   "stop": 4.346357142857143,
    "notified_stop": 4.324285714285715,
    "best": 4.509,
    "risk": 0.10337142857142823,
@@ -14,8 +14,8 @@
    "wait_bars": 1,
    "max_away_r": 0.0,
    "open_ts": 1797620400000,
-   "last_ts": 1797685200000,
-   "bars_held": 18
+   "last_ts": 1797688800000,
+   "bars_held": 19
   }
  ],
  "stats": {
@@ -28,12 +28,6 @@
   "total_r": -0.04
  },
  "seen_signals": [
-  {
-   "ticker": "ETH/USDT",
-   "direction": "ШОРТ",
-   "bar_ts": 1797429600000,
-   "ts": 1797433390472
-  },
   {
    "ticker": "SOL/USDT",
    "direction": "ШОРТ",
