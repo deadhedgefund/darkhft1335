@@ -438,11 +438,11 @@ def update_open_trades(state, exchange, markets):
 
                     if step_r >= TRAIL_NOTIFY_STEP_R:
                         tr['notified_stop'] = tr['stop']
-                        msg_trail = f"""🔄 <b>ТРЕЙЛИНГ-СТОП ПОДТЯНУТ</b>
+                        msg_trail = f"""🔄 <b>ПЕРЕНЕСТИ СТОП</b>
 
-💰 <b>{tr['ticker']}</b> | {tr['direction']}
-📍 Вход (лимитник): {fmt_price(tr['entry'])}
-🛡️ <b>Передвинуть стоп на:</b> {fmt_price(tr['stop'])}
+💰 Монета: <b>{tr['ticker']}</b> | {tr['direction']}
+🛡️ <b>Перенести стоп на:</b> {fmt_price(tr['stop'])}
+📍 Вход: {fmt_price(tr['entry'])}
 ⏱️ В сделке: {tr['bars_held']} ч"""
                         send_telegram(msg_trail)
                         print(f"🔄 Trail {tr['ticker']} {tr['direction']} → стоп {fmt_price(tr['stop'])}")
@@ -495,7 +495,7 @@ def update_open_trades(state, exchange, markets):
                 msg = f"""{emoji} <b>СДЕЛКА ЗАКРЫТА: {title_st}</b>
 
 💰 {tr['ticker']} | {tr['direction']}
-📍 Вход (лимитник): {fmt_price(tr['entry'])}
+📍 Вход: {fmt_price(tr['entry'])}
 🚪 Выход: {fmt_price(exit_price)}
 🏁 Причина: {reason}
 ⏱️ В сделке: {bars_open} свечей ({bars_open}.0 ч)
@@ -641,12 +641,11 @@ def scan_market():
         dir_emoji = "📈" if sig['direction'] == 'ЛОНГ' else "📉"
         msg = f"""{dir_emoji} <b>KELTNER BREAKOUT [H1]</b>
 
-💰 <b>{sig['ticker']}</b>
-📊 Направление: <b>{sig['direction']}</b> (по тренду H4)
+💰 Монета: <b>{sig['ticker']}</b>
+📊 Направление: <b>{sig['direction']}</b>
 
-📍 <b>Вход (лимитник на откат):</b> {fmt_price(sig['entry'])}
-🛑 <b>Начальный стоп:</b> {fmt_price(sig['stop'])}
-🔄 <b>Трейлинг:</b> {TRAIL_ATR} ATR (бот пришлёт сдвиги)"""
+📍 Вход: {fmt_price(sig['entry'])}
+🛑 Стоп: {fmt_price(sig['stop'])}"""
         send_telegram(msg)
 
         # Сразу записываем сигнал и сохраняем на диск ДО ожидания ответа (чтобы 100% исключить дубли)
