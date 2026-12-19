@@ -30,7 +30,7 @@ TRAIL_NOTIFY_STEP_R = 0.30  # шаг уведомления о подтяжке 
 
 DEFAULT_DEPOSIT_USD = 1000.0
 DEFAULT_RISK_PCT = 2.5      # ровно 2.5% риска на сделку (под результат 85,997$)
-WAIT_DEPOSIT_SEC = 60       # быстрое ожидание прямого ответа сразу после сигнала
+WAIT_DEPOSIT_SEC = 60       # ждём прямой ответ 60 сек; если напишете позже — ответит в ближайшем запуске
 
 STATE_FILE = 'state.json'
 H1_MS = 60 * 60 * 1000
@@ -169,7 +169,6 @@ def process_telegram_commands(state):
                 if val >= 10:
                     state['deposit'] = round(val, 2)
                     pcalc = state.get('pending_calc')
-                    # Бот помнит последнюю монету все 12 часов, пока активна лимитка!
                     if pcalc and (now_ms - pcalc.get('ts', 0)) <= LIMIT_WAIT_BARS * 3600 * 1000:
                         send_telegram(calc_qty_text(state['deposit'], state.get('risk_pct', DEFAULT_RISK_PCT), pcalc['risk'], pcalc['coin']))
                     else:
@@ -192,7 +191,7 @@ def process_telegram_commands(state):
 
 
 def wait_for_deposit_reply(state, calc_info, wait_sec=WAIT_DEPOSIT_SEC):
-    """Опрашивает Telegram и ждёт ответ прямо сейчас — отвечает мгновенно!"""
+    """Ждёт ответ прямо сейчас (до 60 сек) и отвечает моментально."""
     deadline = time.time() + wait_sec
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
     print(f"⏳ Ждём прямой ответ с депозитом ({wait_sec} сек)...")
@@ -235,7 +234,7 @@ def wait_for_deposit_reply(state, calc_info, wait_sec=WAIT_DEPOSIT_SEC):
             print(f"⚠️ Ошибка ожидания депозита: {e}")
             time.sleep(1)
 
-    print("⌛ Прямой ответ не поступил. Если напишете позже — бот ответит в следующем запуске.")
+    print("⌛ Прямой ответ не поступил. Если напишете позже — бот ответит в ближайшем запуске.")
     return False
 
 
@@ -650,6 +649,7 @@ def scan_market():
 🔄 <b>Трейлинг:</b> {TRAIL_ATR} ATR (бот пришлёт сдвиги)"""
         send_telegram(msg)
 
+        # Сразу записываем сигнал и сохраняем на диск ДО ожидания ответа (чтобы 100% исключить дубли)
         calc_info = {'ticker': sig['ticker'], 'coin': coin_name, 'risk': sig['risk'], 'ts': now_ms}
         state['pending_calc'] = calc_info
         state['trades'].append({
@@ -676,9 +676,9 @@ def scan_market():
             'ts': now_ms
         })
         open_keys.add((sig['ticker'], sig['direction']))
+        save_state(state)
 
         send_telegram("💵 Введите размер вашего депозита:")
-        save_state(state)
         wait_for_deposit_reply(state, calc_info, WAIT_DEPOSIT_SEC)
 
     if not new_signals:
