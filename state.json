@@ -5,7 +5,7 @@
    "ohlcv_symbol": "UNI/USDT",
    "direction": "ЛОНГ",
    "entry": 4.225514285714286,
-   "stop": 4.324285714285715,
+   "stop": 4.334142857142858,
    "notified_stop": 4.324285714285715,
    "best": 4.509,
    "risk": 0.10337142857142823,
@@ -14,8 +14,8 @@
    "wait_bars": 1,
    "max_away_r": 0.0,
    "open_ts": 1797620400000,
-   "last_ts": 1797678000000,
-   "bars_held": 16
+   "last_ts": 1797681600000,
+   "bars_held": 17
   }
  ],
  "stats": {
