@@ -1,5 +1,23 @@
 {
- "trades": [],
+ "trades": [
+  {
+   "ticker": "SOL/USDT",
+   "ohlcv_symbol": "SOL/USDT",
+   "direction": "ЛОНГ",
+   "entry": 61.21371428571429,
+   "stop": 60.34714285714286,
+   "notified_stop": 60.34714285714286,
+   "best": 61.21371428571429,
+   "risk": 0.8665714285714259,
+   "trail_atr": 3.0,
+   "active": false,
+   "wait_bars": 0,
+   "max_away_r": 0.0,
+   "open_ts": 1797771600000,
+   "last_ts": 1797771600000,
+   "bars_held": 0
+  }
+ ],
  "stats": {
   "n": 3,
   "win": 2,
@@ -15,14 +33,25 @@
    "direction": "ЛОНГ",
    "bar_ts": 1797620400000,
    "ts": 1797625096344
+  },
+  {
+   "ticker": "SOL/USDT",
+   "direction": "ЛОНГ",
+   "bar_ts": 1797771600000,
+   "ts": 1797775394394
   }
  ],
  "consec_losses": 0,
  "pause_until_ts": 0,
- "deposit": 1000.0,
+ "deposit": 625.0,
  "risk_pct": 2.0,
- "tg_offset": 235505079,
- "pending_calc": null,
+ "tg_offset": 235505080,
+ "pending_calc": {
+  "ticker": "SOL/USDT",
+  "coin": "SOL",
+  "risk": 0.8665714285714259,
+  "ts": 1797775394394
+ },
  "by_ticker": {
   "SUI/USDT": {
    "n": 1,
