@@ -1,31 +1,13 @@
 {
- "trades": [
-  {
-   "ticker": "UNI/USDT",
-   "ohlcv_symbol": "UNI/USDT",
-   "direction": "ЛОНГ",
-   "entry": 4.225514285714286,
-   "stop": 4.3625,
-   "notified_stop": 4.361857142857143,
-   "best": 4.514,
-   "risk": 0.10337142857142823,
-   "trail_atr": 3.0,
-   "active": true,
-   "wait_bars": 1,
-   "max_away_r": 0.0,
-   "open_ts": 1797620400000,
-   "last_ts": 1797710400000,
-   "bars_held": 25
-  }
- ],
+ "trades": [],
  "stats": {
-  "n": 2,
-  "win": 1,
+  "n": 3,
+  "win": 2,
   "be": 0,
   "loss": 1,
   "timeout": 0,
   "miss": 1,
-  "total_r": -0.04
+  "total_r": 1.9
  },
  "seen_signals": [
   {
@@ -35,17 +17,12 @@
    "ts": 1797625096344
   }
  ],
- "consec_losses": 1,
+ "consec_losses": 0,
  "pause_until_ts": 0,
  "deposit": 1000.0,
  "risk_pct": 2.0,
  "tg_offset": 235505079,
- "pending_calc": {
-  "ticker": "UNI/USDT",
-  "coin": "UNI",
-  "risk": 0.10337142857142823,
-  "ts": 1797625096344
- },
+ "pending_calc": null,
  "by_ticker": {
   "SUI/USDT": {
    "n": 1,
@@ -62,6 +39,14 @@
    "be": 0,
    "loss": 1,
    "total_r": -1.0
+  },
+  "UNI/USDT": {
+   "n": 1,
+   "pos": 1,
+   "win": 1,
+   "be": 0,
+   "loss": 0,
+   "total_r": 1.94
   }
  }
 }
