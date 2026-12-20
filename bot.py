@@ -9,7 +9,7 @@ import time
 import re
 from datetime import datetime, timezone
 
-# === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.5 | МАКС 1 | ПАУЗА 24Ч | 85,997$) ===
+# === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.5 | МАКС 1 | ПАУЗА 24Ч | РИСК 3.5%) ===
 TELEGRAM_TOKEN = os.environ.get('TELEGRAM_TOKEN')
 CHAT_ID = os.environ.get('CHAT_ID')
 
@@ -29,7 +29,7 @@ PAUSE_HOURS = 24            # длительность паузы в часах
 TRAIL_NOTIFY_STEP_R = 0.30  # шаг уведомления о подтяжке стопа (в R)
 
 DEFAULT_DEPOSIT_USD = 1000.0
-DEFAULT_RISK_PCT = 2.5      # ровно 2.5% риска на сделку (под результат 85,997$)
+RISK_PCT = 3.5              # ровно 3.5% риска на каждую сделку (действует сразу!)
 WAIT_DEPOSIT_SEC = 60       # ждём прямой ответ 60 сек; если напишете позже — ответит в ближайшем запуске
 
 STATE_FILE = 'state.json'
@@ -103,7 +103,6 @@ def load_state():
                 st.setdefault('consec_losses', 0)
                 st.setdefault('pause_until_ts', 0)
                 st.setdefault('deposit', DEFAULT_DEPOSIT_USD)
-                st.setdefault('risk_pct', DEFAULT_RISK_PCT)
                 st.setdefault('tg_offset', 0)
                 st.setdefault('pending_calc', None)
                 return st
@@ -116,7 +115,6 @@ def load_state():
         'consec_losses': 0,
         'pause_until_ts': 0,
         'deposit': DEFAULT_DEPOSIT_USD,
-        'risk_pct': DEFAULT_RISK_PCT,
         'tg_offset': 0,
         'pending_calc': None,
     }
@@ -152,7 +150,7 @@ def calc_qty_text(dep, risk_pct, sig_risk, coin_name):
 
 
 def process_telegram_commands(state):
-    """Читает входящие сообщения и команды (/risk, /status или просто число депозита)."""
+    """Читает входящие сообщения (/status или число депозита)."""
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
     params = {'offset': state.get('tg_offset', 0), 'timeout': 0}
     try:
@@ -175,7 +173,6 @@ def process_telegram_commands(state):
                 continue
 
             m_num = re.fullmatch(r'(?:(?:/?dep(?:o|osit)?|деп(?:о|озит)?)\s+)?(\d+(?:[.,]\d+)?)', text)
-            m_risk = re.fullmatch(r'(?:/?risk|риск)\s+(\d+(?:[.,]\d+)?)%?', text)
 
             if m_num:
                 val = float(m_num.group(1).replace(',', '.'))
@@ -183,20 +180,15 @@ def process_telegram_commands(state):
                     state['deposit'] = round(val, 2)
                     pcalc = state.get('pending_calc')
                     if pcalc and (now_ms - pcalc.get('ts', 0)) <= LIMIT_WAIT_BARS * 3600 * 1000:
-                        send_telegram(calc_qty_text(state['deposit'], state.get('risk_pct', DEFAULT_RISK_PCT), pcalc['risk'], pcalc['coin']))
+                        send_telegram(calc_qty_text(state['deposit'], RISK_PCT, pcalc['risk'], pcalc['coin']))
                     else:
-                        send_telegram(f"✅ Депозит сохранён: <b>${state['deposit']:,.2f}</b> (риск {state['risk_pct']:g}%)")
-            elif m_risk:
-                val = float(m_risk.group(1).replace(',', '.'))
-                if 0.1 <= val <= 10.0:
-                    state['risk_pct'] = round(val, 2)
-                    send_telegram(f"✅ Риск обновлён: <b>{state['risk_pct']:g}%</b>")
+                        send_telegram(f"✅ Депозит сохранён: <b>${state['deposit']:,.2f}</b> (риск {RISK_PCT:g}%)")
             elif text in ('/status', 'status', 'статус', '/start', '/help'):
                 pause_str = f"⏸️ Пауза до {fmt_msk(state['pause_until_ts'])}" if now_ms < state.get('pause_until_ts', 0) else "🟢 Активен"
                 open_str = f"{state['trades'][0]['ticker']} {state['trades'][0]['direction']}" if state['trades'] else "нет"
                 send_telegram(
                     f"ℹ️ <b>Статус бота</b>: {pause_str}\n"
-                    f"💼 Депозит: <b>${state['deposit']:,.2f}</b> | Риск: <b>{state['risk_pct']:g}%</b>\n"
+                    f"💼 Депозит: <b>${state['deposit']:,.2f}</b> | Риск: <b>{RISK_PCT:g}%</b>\n"
                     f"📂 Открытая сделка: {open_str}"
                 )
     except Exception as e:
@@ -240,7 +232,7 @@ def wait_for_deposit_reply(state, calc_info, wait_sec=WAIT_DEPOSIT_SEC):
                     val = float(m_num.group(1).replace(',', '.'))
                     if val >= 10:
                         state['deposit'] = round(val, 2)
-                        send_telegram(calc_qty_text(state['deposit'], state.get('risk_pct', DEFAULT_RISK_PCT), calc_info['risk'], calc_info['coin']))
+                        send_telegram(calc_qty_text(state['deposit'], RISK_PCT, calc_info['risk'], calc_info['coin']))
                         print(f"📦 Моментально отправлен расчёт позиции для депо ${state['deposit']}")
                         return True
         except Exception as e:
@@ -532,10 +524,10 @@ def update_open_trades(state, exchange, markets):
 def scan_market():
     now_utc = datetime.now(timezone.utc)
     now_ms = int(now_utc.timestamp() * 1000)
-    print(f"🔍 [CRYPTO H1 Keltner {KC_MULT} | Макс {MAX_CONCURRENT} | Пауза {PAUSE_HOURS}ч] {now_utc.isoformat()}")
+    print(f"🔍 [CRYPTO H1 Keltner {KC_MULT} | Макс {MAX_CONCURRENT} | Риск {RISK_PCT:g}% | Пауза {PAUSE_HOURS}ч] {now_utc.isoformat()}")
     state = load_state()
 
-    # 0) Проверяем входящие команды (/risk, /status или ответ с депозитом)
+    # 0) Проверяем входящие команды (/status или ответ с депозитом)
     process_telegram_commands(state)
 
     exchange = ccxt.okx({'enableRateLimit': True})
