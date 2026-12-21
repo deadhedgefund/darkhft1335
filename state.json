@@ -29,12 +29,6 @@
  },
  "seen_signals": [
   {
-   "ticker": "UNI/USDT",
-   "direction": "ЛОНГ",
-   "bar_ts": 1797620400000,
-   "ts": 1797625096344
-  },
-  {
    "ticker": "SOL/USDT",
    "direction": "ЛОНГ",
    "bar_ts": 1797771600000,
