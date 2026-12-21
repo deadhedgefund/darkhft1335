@@ -5,7 +5,7 @@
    "ohlcv_symbol": "ZEC/USDT",
    "direction": "ШОРТ",
    "entry": 628.3107142857143,
-   "stop": 642.8014285714286,
+   "stop": 641.9742857142857,
    "notified_stop": 643.9771428571429,
    "best": 617.28,
    "risk": 15.666428571428582,
@@ -14,8 +14,8 @@
    "wait_bars": 1,
    "max_away_r": 0.0,
    "open_ts": 1797865200000,
-   "last_ts": 1797872400000,
-   "bars_held": 2
+   "last_ts": 1797876000000,
+   "bars_held": 3
   }
  ],
  "stats": {
