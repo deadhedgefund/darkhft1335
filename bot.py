@@ -9,7 +9,7 @@ import time
 import re
 from datetime import datetime, timezone
 
-# === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.5 | МАКС 1 | ПАУЗА 24Ч | РИСК 3.5%) ===
+# === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.5 | МАКС 1 | ПАУЗА 24Ч | BYBIT) ===
 TELEGRAM_TOKEN = os.environ.get('TELEGRAM_TOKEN')
 CHAT_ID = str(os.environ.get('CHAT_ID', '')).strip()
 
@@ -30,7 +30,7 @@ TRAIL_NOTIFY_STEP_R = 0.30  # шаг уведомления о подтяжке 
 
 DEFAULT_DEPOSIT_USD = 1000.0
 RISK_PCT = 3.5              # ровно 3.5% риска на каждую сделку
-WAIT_DEPOSIT_SEC = 90       # ждём прямой ответ 90 секунд в прямом эфире
+WAIT_DEPOSIT_SEC = 60       # ждём прямой ответ 60 сек
 
 STATE_FILE = 'state.json'
 H1_MS = 60 * 60 * 1000
@@ -79,15 +79,15 @@ def fmt_msk(ts_ms):
     return datetime.fromtimestamp(ts_ms / 1000 + 3 * 3600, tz=timezone.utc).strftime('%d.%m %H:%M МСК')
 
 
-def resolve_okx_symbol(ticker, markets):
-    """Ищет тикер на споте OKX; если его там нет, пробует бессрочный swap (:USDT)."""
-    m = markets.get(ticker)
-    if m and m.get('active', True):
-        return ticker
+def resolve_bybit_symbol(ticker, markets):
+    """Ищет бессрочный USDT-фьючерс на Bybit (типа ZEC/USDT:USDT или ZEC/USDT)."""
     swap_ticker = f"{ticker}:USDT"
     m_swap = markets.get(swap_ticker)
     if m_swap and m_swap.get('active', True):
         return swap_ticker
+    m = markets.get(ticker)
+    if m and m.get('active', True):
+        return ticker
     return None
 
 
@@ -150,7 +150,6 @@ def calc_qty_text(dep, risk_pct, sig_risk, coin_name):
 
 
 def extract_deposit_number(text):
-    """Извлекает число из текста типа '625', '625$', 'депо 625', '/dep 625'."""
     text = text.replace('$', '').replace('usd', '').replace('usdt', '').strip()
     match = re.search(r'(\d+(?:[.,]\d+)?)', text)
     if match:
@@ -191,23 +190,20 @@ def process_telegram_commands(state):
                 continue
             text = raw_text.lower()
 
-            # Проверяем команду /status
             if text in ('/status', 'status', 'статус', '/start', '/help'):
                 pause_str = f"⏸️ Пауза до {fmt_msk(state['pause_until_ts'])}" if now_ms < state.get('pause_until_ts', 0) else "🟢 Активен"
                 open_str = f"{state['trades'][0]['ticker']} {state['trades'][0]['direction']}" if state['trades'] else "нет"
                 send_telegram(
-                    f"ℹ️ <b>Статус бота</b>: {pause_str}\n"
+                    f"ℹ️ <b>Статус бота (Bybit)</b>: {pause_str}\n"
                     f"💼 Депозит: <b>${state['deposit']:,.2f}</b> | Риск: <b>{RISK_PCT:g}%</b>\n"
                     f"📂 Открытая сделка: {open_str}"
                 )
                 continue
 
-            # Проверяем ввод депозита
             val = extract_deposit_number(text)
             if val is not None:
                 state['deposit'] = round(val, 2)
                 pcalc = state.get('pending_calc')
-                # Если висит ожидающий расчёт позиции — сразу шлём его
                 if pcalc and (now_ms - pcalc.get('ts', 0)) <= LIMIT_WAIT_BARS * 3600 * 1000:
                     send_telegram(calc_qty_text(state['deposit'], RISK_PCT, pcalc['risk'], pcalc['coin']))
                     print(f"📦 Отправлен расчёт позиции на {state['deposit']}$")
@@ -219,7 +215,7 @@ def process_telegram_commands(state):
 
 
 def wait_for_deposit_reply(state, calc_info, wait_sec=WAIT_DEPOSIT_SEC):
-    """Опрашивает Telegram и ждёт ответ прямо сейчас — отвечает мгновенно!"""
+    """Опрашивает Telegram и ждёт ответ прямо сейчас."""
     deadline = time.time() + wait_sec
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
     print(f"⏳ Ждём прямой ответ с депозитом ({wait_sec} сек)...")
@@ -321,7 +317,7 @@ def stats_line(state):
             f"💰 Суммарно: {s['total_r']:+.2f}R | EV: {ev:+.2f}R")
 
 
-# ---------- ДАННЫЕ И ИНДИКАТОРЫ ----------
+# ---------- ДАННЫЕ И ИНДИКАТОРЫ (BYBIT) ----------
 def fetch_h1_with_indicators(exchange, ohlcv_symbol):
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     current_h1_open = (now_ms // H1_MS) * H1_MS
@@ -370,7 +366,7 @@ def update_open_trades(state, exchange, markets):
 
     for tr in state['trades']:
         try:
-            ohlcv_symbol = tr.get('ohlcv_symbol') or resolve_okx_symbol(tr['ticker'], markets)
+            ohlcv_symbol = tr.get('ohlcv_symbol') or resolve_bybit_symbol(tr['ticker'], markets)
             if not ohlcv_symbol:
                 still_open.append(tr)
                 continue
@@ -550,13 +546,17 @@ def update_open_trades(state, exchange, markets):
 def scan_market():
     now_utc = datetime.now(timezone.utc)
     now_ms = int(now_utc.timestamp() * 1000)
-    print(f"🔍 [CRYPTO H1 Keltner {KC_MULT} | Макс {MAX_CONCURRENT} | Риск {RISK_PCT:g}% | Пауза {PAUSE_HOURS}ч] {now_utc.isoformat()}")
+    print(f"🔍 [CRYPTO H1 Keltner {KC_MULT} | Bybit | Макс {MAX_CONCURRENT} | Риск {RISK_PCT:g}%] {now_utc.isoformat()}")
     state = load_state()
 
     # 0) Проверяем входящие команды (/status или число депозита)
     process_telegram_commands(state)
 
-    exchange = ccxt.okx({'enableRateLimit': True})
+    # Подключение к Bybit (линейные USDT-фьючерсы)
+    exchange = ccxt.bybit({
+        'enableRateLimit': True,
+        'options': {'defaultType': 'linear'},
+    })
     markets = exchange.load_markets()
 
     # 1) Сопровождаем открытые позиции
@@ -584,14 +584,14 @@ def scan_market():
         save_state(state)
         return
 
-    print(f"📊 Сканируем {len(TESTED_TICKERS)} монет...")
+    print(f"📊 Сканируем {len(TESTED_TICKERS)} монет на Bybit...")
     open_keys = {(t['ticker'], t['direction']) for t in state['trades']}
     seen_keys = {(s['ticker'], s['direction'], s['bar_ts']) for s in state.get('seen_signals', [])}
     new_signals = []
 
     for ticker in TESTED_TICKERS:
         try:
-            ohlcv_symbol = resolve_okx_symbol(ticker, markets)
+            ohlcv_symbol = resolve_bybit_symbol(ticker, markets)
             if not ohlcv_symbol:
                 continue
 
