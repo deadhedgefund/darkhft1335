@@ -51,7 +51,7 @@
  "pause_until_ts": 0,
  "deposit": 625.0,
  "risk_pct": 2.0,
- "tg_offset": 235505080,
+ "tg_offset": 235505082,
  "pending_calc": {
   "ticker": "ZEC/USDT",
   "coin": "ZEC",
