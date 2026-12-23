@@ -24,9 +24,9 @@ MAX_CONCURRENT = 4                  # макс. 4 одновременных с�
 MAX_SIGNAL_AGE_MIN = 180            # допускаем задержку запуска GitHub Actions до 3 часов
 
 DEFAULT_DEPOSIT_USD = 650.0
-RISK_PCT = 3.0                      # 3.0% (для старта можно 0.5%, потолок 1.5%)
+RISK_PCT = 3.0                      # риск на одну сделку (%)
 WAIT_DEPOSIT_SEC = 60               # сколько секунд ждать прямой ответ с депозитом
-NOTIFY_NO_SIGNALS = True            # писать в TG, если в 22:00 МСК сигналов нет
+NOTIFY_NO_SIGNALS = False           # молчать, если новых сигналов нет
 
 STATE_FILE = 'state_smash_22msk.json'
 H1_MS = 60 * 60 * 1000
@@ -162,7 +162,6 @@ def fetch_daily_22msk(exchange, ex_name, swap_symbol, close_boundary_ms):
         .dropna()
         .reset_index()
     )
-    # Отбрасываем неполные бары (например, обрезанный самый старый хвост)
     d24 = d24[d24['cnt'] >= 20].reset_index(drop=True)
     if len(d24) < MIN_DAILY_BARS:
         return None
@@ -271,7 +270,11 @@ def process_telegram_commands(state):
             if text in ('/status', 'status', 'статус', '/start', '/help'):
                 if state['trades']:
                     open_lines = "\n".join(
-                        f"• <b>{tr['swap_label']}</b> {tr['direction']} (вход {fmt_price(tr['entry'])}, SL {fmt_price(tr['stop'])}, {fmt_days(tr['days_held'])})"
+                        f"• <b>{tr['swap_label']}</b> {tr['direction']} | "
+                        f"вход <code>{fmt_price(tr['entry'])}</code> | "
+                        f"SL <code>{fmt_price(tr['stop'])}</code> | "
+                        f"EMA20 <code>{fmt_price(tr.get('last_e20', tr['stop']))}</code> "
+                        f"({fmt_days(tr['days_held'])})"
                         for tr in state['trades']
                     )
                 else:
@@ -382,6 +385,7 @@ def update_open_trades(state, exchange, ex_name, markets, close_boundary_ms, d24
             for _, row in new_bars.iterrows():
                 h, l, c, e20 = float(row['H']), float(row['L']), float(row['C']), float(row['E20'])
                 tr['last_ts'] = int(row['ts'])
+                tr['last_e20'] = e20
                 tr['days_held'] = tr.get('days_held', 0) + 1
 
                 if tr['direction'] == 'ЛОНГ':
@@ -418,13 +422,21 @@ def update_open_trades(state, exchange, ex_name, markets, close_boundary_ms, d24
 
             update_ticker_stats(state, tr['swap_label'], r_val)
             emoji = '🏆' if r_val > 0 else ('➖' if r_val == 0 else '❌')
-            action_note = "\n\n⚡ <b>Закройте позицию по рынку вручную (если не выбило стоп)!</b>" if 'EMA20' in reason or 'таймаут' in reason else ""
+
+            if 'EMA20' in reason or 'таймаут' in reason:
+                action_note = (
+                    f"\n\n⚡ <b>Закройте позицию по цене ~<code>{fmt_price(exit_price)}</code> "
+                    f"(лимит Post-Only; если за 10–15 мин не налило — по рынку)!</b>"
+                )
+            else:
+                action_note = ""
 
             msg = (
                 f"{emoji} <b>СДЕЛКА ЗАКРЫТА: {status} {r_val:+.2f}R</b>\n\n"
                 f"💰 Монета: <b>{tr['swap_label']}</b>\n"
-                f"📊 Направление: <b>{tr['direction']}</b>\n"
-                f"📍 Вход: {fmt_price(tr['entry'])} → Выход: {fmt_price(exit_price)}\n"
+                f"📊 Направление: <b>{tr['direction']}</b>\n\n"
+                f"📍 <b>Цена входа:</b> <code>{fmt_price(tr['entry'])}</code>\n"
+                f"🚪 <b>Цена выхода:</b> <code>{fmt_price(exit_price)}</code>\n"
                 f"🏁 Причина: {reason}\n"
                 f"⏱️ В сделке: {fmt_days(tr['days_held'])}"
                 f"{action_note}\n\n{stats_line(state)}"
@@ -521,7 +533,7 @@ def scan_market():
         except Exception as e:
             print(f"❌ Ошибка {ticker}: {e}")
 
-    # Сортируем по силе (компактному стопу % — меньше риска на проскальзывание)
+    # Сортируем по компактному стопу % (меньше риска на проскальзывание)
     new_signals.sort(key=lambda s: s['rk_pct'])
 
     sent_count = 0
@@ -537,10 +549,12 @@ def scan_market():
         msg = (
             f"🚀 <b>СИГНАЛ SMASH DAY (1D · {ex_name.upper()} SWAP)</b>\n\n"
             f"💰 Монета: <b>{sig['swap_label']}</b>\n"
-            f"📊 Направление: <b>{sig['direction']}</b>\n"
-            f"📍 Вход (по рынку сейчас): <b>{fmt_price(sig['entry'])}</b>\n"
-            f"🛑 Стоп-лосс: <b>{fmt_price(sig['stop'])}</b> ({sig['rk_pct']:.2f}%)\n"
-            f"🎯 Выход: по закрытию 22:00 МСК за <b>EMA20</b> (~{fmt_price(sig['e20'])})\n\n"
+            f"📊 Направление: <b>{sig['direction']}</b>\n\n"
+            f"📍 <b>Цена входа (лимит Post-Only):</b> <code>{fmt_price(sig['entry'])}</code>\n"
+            f"<i>(если за 15–60 мин не налило — вход по рынку)</i>\n"
+            f"🛑 <b>Выход по стопу (Stop-Market):</b> <code>{fmt_price(sig['stop'])}</code> ({sig['rk_pct']:.2f}%)\n"
+            f"🎯 <b>Выход по EMA20 (сейчас ориентир):</b> <code>{fmt_price(sig['e20'])}</code>\n"
+            f"<i>(фикс. тейк-профит не ставим — закрытие при закрытии 22:00 МСК за EMA20)</i>\n\n"
             f"{qty_block}\n"
             f"<i>(Если депозит изменился — ответьте числом, пересчитаю)</i>"
         )
@@ -554,6 +568,7 @@ def scan_market():
             'direction': sig['direction'],
             'entry': sig['entry'],
             'stop': sig['stop'],
+            'last_e20': sig['e20'],
             'risk': sig['risk'],
             'open_ts': sig['bar_ts'],
             'last_ts': sig['bar_ts'],
