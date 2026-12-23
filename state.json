@@ -1,31 +1,13 @@
 {
- "trades": [
-  {
-   "ticker": "ZEC/USDT",
-   "ohlcv_symbol": "ZEC/USDT",
-   "direction": "ШОРТ",
-   "entry": 628.3107142857143,
-   "stop": 637.0292857142857,
-   "notified_stop": 637.0292857142857,
-   "best": 612.47,
-   "risk": 15.666428571428582,
-   "trail_atr": 3.0,
-   "active": true,
-   "wait_bars": 1,
-   "max_away_r": 0.0,
-   "open_ts": 1797865200000,
-   "last_ts": 1797883200000,
-   "bars_held": 5
-  }
- ],
+ "trades": [],
  "stats": {
-  "n": 4,
+  "n": 5,
   "win": 2,
   "be": 0,
-  "loss": 2,
+  "loss": 3,
   "timeout": 0,
   "miss": 1,
-  "total_r": 0.9
+  "total_r": 0.85
  },
  "seen_signals": [
   {
@@ -41,17 +23,12 @@
    "ts": 1797868995874
   }
  ],
- "consec_losses": 1,
- "pause_until_ts": 0,
+ "consec_losses": 0,
+ "pause_until_ts": 1797994800000,
  "deposit": 625.0,
  "risk_pct": 2.0,
  "tg_offset": 235505082,
- "pending_calc": {
-  "ticker": "ZEC/USDT",
-  "coin": "ZEC",
-  "risk": 15.666428571428582,
-  "ts": 1797868995874
- },
+ "pending_calc": null,
  "by_ticker": {
   "SUI/USDT": {
    "n": 1,
@@ -76,6 +53,14 @@
    "be": 0,
    "loss": 0,
    "total_r": 1.94
+  },
+  "ZEC/USDT": {
+   "n": 1,
+   "pos": 0,
+   "win": 0,
+   "be": 0,
+   "loss": 1,
+   "total_r": -0.05
   }
  }
 }
