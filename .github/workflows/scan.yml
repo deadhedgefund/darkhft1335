@@ -1,6 +1,8 @@
-name: Keltner Breakout Scanner (OKX H1)
+name: Smash Day Scanner (1D 22:00 MSK)
 
 on:
+  schedule:
+    - cron: '5 19 * * *'   # каждый день в 22:05 МСК (19:05 UTC)
   workflow_dispatch:
 
 permissions:
@@ -9,7 +11,7 @@ permissions:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@v4
 
@@ -32,8 +34,8 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
-        git config user.name "rsi-bot"
-        git config user.email "rsi-bot@users.noreply.github.com"
+        git config user.name "smash-bot"
+        git config user.email "smash-bot@users.noreply.github.com"
         git remote set-url origin https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git
-        git add state.json || true
-        git diff --cached --quiet || { git commit -m "update trade state"; git push; }
+        git add state_smash_22msk.json || true
+        git diff --cached --quiet || { git commit -m "update smash state"; git push; }
