@@ -23,16 +23,15 @@ MAX_HOLD_DAYS = 45                  # аварийный таймаут: 45 дн
 MAX_CONCURRENT = 4                  # макс. 4 одновременных сделки (по 1 на монету)
 MAX_SIGNAL_AGE_MIN = 180            # допускаем задержку запуска GitHub Actions до 3 часов
 
-DEFAULT_DEPOSIT_USD = 650.0
 RISK_PCT = 3.0                      # риск на одну сделку (%)
-WAIT_DEPOSIT_SEC = 60               # сколько секунд ждать прямой ответ с депозитом
+WAIT_DEPOSIT_SEC = 180              # ждём ваш ввод депозита до 3 минут
 NOTIFY_NO_SIGNALS = False           # молчать, если новых сигналов нет
 
-STATE_FILE = 'state_smash_22msk.json'
+STATE_FILE = 'state.json'
 H1_MS = 60 * 60 * 1000
 D1_MS = 24 * 60 * 60 * 1000
-TARGET_H1_BARS = 2400               # ~100 дней H1 истории для точного прогрева EMA50
-MIN_DAILY_BARS = 65                 # минимум закрытых 24ч-свечей для расчёта
+TARGET_H1_BARS = 2400               # ~100 дней H1 истории для прогрева EMA50
+MIN_DAILY_BARS = 65                 # минимум закрытых 24ч-свечей
 
 TICKERS = [
     'BTC/USDT', 'ETH/USDT', 'SOL/USDT', 'XRP/USDT', 'ADA/USDT',
@@ -80,10 +79,17 @@ def fmt_msk(ts_ms):
 
 
 def last_closed_24h_ts(now_ms):
-    """Метка времени последнего закрытия нашей 24ч-свечи (19:00 UTC = 22:00 МСК)."""
+    """Метка времени последнего закрытия 24ч-свечи (19:00 UTC = 22:00 МСК)."""
     off_ms = CLOSE_HOUR_UTC * H1_MS
     shifted = now_ms - off_ms
     return (shifted // D1_MS) * D1_MS + off_ms
+
+
+def safe_leverage(rk_pct):
+    """Безопасное изолированное плечо, чтобы ликвидация была ~в 2 раза дальше стопа."""
+    if rk_pct <= 0:
+        return 3
+    return max(2, min(10, int(50.0 / rk_pct)))
 
 
 # ---------- БИРЖА (СТРОГО USDT-ФЬЮЧЕРСЫ) ----------
@@ -115,10 +121,6 @@ def resolve_swap_symbol(ticker, markets):
 
 
 def fetch_daily_22msk(exchange, ex_name, swap_symbol, close_boundary_ms):
-    """
-    Скачивает ~100 дней H1-свечей, отсекает незакрытую текущую 24ч-свечу
-    и пересобирает в 24ч-бары с закрытием в 19:00 UTC (22:00 МСК).
-    """
     limit = 1000 if ex_name == 'bybit' else 100
     all_c = []
     cur_end = close_boundary_ms
@@ -181,9 +183,9 @@ def load_state():
                 st.setdefault('stats', {'n': 0, 'win': 0, 'be': 0, 'loss': 0, 'timeout': 0, 'total_r': 0.0})
                 st.setdefault('by_ticker', {})
                 st.setdefault('seen_signals', [])
-                st.setdefault('deposit', DEFAULT_DEPOSIT_USD)
+                st.setdefault('deposit', 0.0)
                 st.setdefault('tg_offset', 0)
-                st.setdefault('pending_calc', None)
+                st.setdefault('pending_calcs', [])
                 return st
         except Exception as e:
             print(f"⚠️ {STATE_FILE} повреждён: {e}")
@@ -192,9 +194,9 @@ def load_state():
         'stats': {'n': 0, 'win': 0, 'be': 0, 'loss': 0, 'timeout': 0, 'total_r': 0.0},
         'by_ticker': {},
         'seen_signals': [],
-        'deposit': DEFAULT_DEPOSIT_USD,
+        'deposit': 0.0,
         'tg_offset': 0,
-        'pending_calc': None,
+        'pending_calcs': [],
     }
 
 
@@ -202,6 +204,7 @@ def save_state(state):
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     cutoff = now_ms - 14 * D1_MS
     state['seen_signals'] = [s for s in state.get('seen_signals', []) if s.get('ts', 0) > cutoff]
+    state['pending_calcs'] = [p for p in state.get('pending_calcs', []) if (now_ms - p.get('ts', 0)) <= 2 * H1_MS]
     tmp = STATE_FILE + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(state, f, ensure_ascii=False, indent=1)
@@ -222,15 +225,19 @@ def send_telegram(message):
         print(f"❌ Ошибка Telegram: {e}")
 
 
-def calc_qty_text(dep, risk_pct, entry, sig_risk, label_coin):
+def calc_qty_text(dep, risk_pct, calcs):
     risk_usd = dep * (risk_pct / 100.0)
-    qty = risk_usd / sig_risk
-    notional = qty * entry
-    lev = notional / dep if dep > 0 else 0.0
-    return (
-        f"📦 Позиция ({label_coin}): <b>{fmt_qty(qty)} {label_coin}</b>\n"
-        f"💵 Объём: ~<b>${notional:,.1f}</b> (риск ${risk_usd:.2f}, плечо ~{lev:.2f}x)"
-    )
+    lines = [f"💼 Депозит: <b>${dep:,.2f}</b> | Риск на сделку ({risk_pct:g}%): <b>${risk_usd:.2f}</b>\n"]
+    for c in calcs:
+        qty = risk_usd / c['risk']
+        notional = qty * c['entry']
+        lev = c['lev']
+        margin = notional / lev
+        lines.append(
+            f"📦 <b>{c['coin']}</b>: <code>{fmt_qty(qty)}</code> {c['coin']}\n"
+            f"   Объём: ~<b>${notional:,.1f}</b> | Плечо: <b>{lev}x</b> (маржа ~${margin:,.1f})"
+        )
+    return "\n".join(lines)
 
 
 def extract_deposit_number(text):
@@ -279,9 +286,10 @@ def process_telegram_commands(state):
                     )
                 else:
                     open_lines = "нет"
+                dep_str = f"${state['deposit']:,.2f}" if state.get('deposit', 0) > 0 else "не задан"
                 send_telegram(
                     f"ℹ️ <b>Smash Day 1D (22:00 МСК) | Выход EMA20</b>\n"
-                    f"💼 Депозит: <b>${state['deposit']:,.2f}</b> | Риск: <b>{RISK_PCT:g}%</b> | Слоты: <b>{len(state['trades'])}/{MAX_CONCURRENT}</b>\n\n"
+                    f"💼 Депозит: <b>{dep_str}</b> | Риск: <b>{RISK_PCT:g}%</b> | Слоты: <b>{len(state['trades'])}/{MAX_CONCURRENT}</b>\n\n"
                     f"📂 <b>В работе:</b>\n{open_lines}\n\n{stats_line(state)}"
                 )
                 continue
@@ -289,19 +297,20 @@ def process_telegram_commands(state):
             val = extract_deposit_number(text)
             if val is not None:
                 state['deposit'] = round(val, 2)
-                pcalc = state.get('pending_calc')
-                if pcalc and (now_ms - pcalc.get('ts', 0)) <= D1_MS:
-                    send_telegram(calc_qty_text(state['deposit'], RISK_PCT, pcalc['entry'], pcalc['risk'], pcalc['coin']))
+                pcalcs = [p for p in state.get('pending_calcs', []) if (now_ms - p.get('ts', 0)) <= 2 * H1_MS]
+                if pcalcs:
+                    send_telegram(calc_qty_text(state['deposit'], RISK_PCT, pcalcs))
+                    state['pending_calcs'] = []
                 else:
-                    send_telegram(f"✅ Депозит сохранён: <b>${state['deposit']:,.2f}</b> (риск {RISK_PCT:g}% = ${state['deposit']*RISK_PCT/100:.2f})")
+                    send_telegram(f"✅ Депозит запомнен: <b>${state['deposit']:,.2f}</b> (риск {RISK_PCT:g}% = ${state['deposit']*RISK_PCT/100:.2f})")
     except Exception as e:
         print(f"⚠️ Ошибка чтения команд TG: {e}")
 
 
-def wait_for_deposit_reply(state, calc_info, wait_sec=WAIT_DEPOSIT_SEC):
+def wait_for_deposit_reply(state, calcs, wait_sec=WAIT_DEPOSIT_SEC):
     deadline = time.time() + wait_sec
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
-    print(f"⏳ Ждём ответ с депозитом ({wait_sec} сек)...")
+    print(f"⏳ Ждём ввод депозита ({wait_sec} сек)...")
     while time.time() < deadline:
         rem = int(deadline - time.time())
         if rem <= 0:
@@ -322,11 +331,13 @@ def wait_for_deposit_reply(state, calc_info, wait_sec=WAIT_DEPOSIT_SEC):
                 val = extract_deposit_number((msg.get('text') or '').strip())
                 if val is not None:
                     state['deposit'] = round(val, 2)
-                    send_telegram(calc_qty_text(state['deposit'], RISK_PCT, calc_info['entry'], calc_info['risk'], calc_info['coin']))
+                    send_telegram(calc_qty_text(state['deposit'], RISK_PCT, calcs))
+                    state['pending_calcs'] = []
                     save_state(state)
                     return True
         except Exception:
             time.sleep(1)
+    print("⌛ Ответ не пришёл за отведённое время.")
     return False
 
 
@@ -474,7 +485,7 @@ def scan_market():
     if free_slots <= 0:
         print(f"⏸️ Все слоты заняты ({len(state['trades'])}/{MAX_CONCURRENT})")
         if NOTIFY_NO_SIGNALS:
-            send_telegram(f"📋 <b>Проверка 22:00 МСК ({ex_name.upper()})</b>\nВсе слоты заняты ({len(state['trades'])}/{MAX_CONCURRENT}), новых входов не ищем.")
+            send_telegram(f"📋 Все слоты заняты ({len(state['trades'])}/{MAX_CONCURRENT}), новых входов не ищем.")
         save_state(state)
         return
 
@@ -488,7 +499,6 @@ def scan_market():
         try:
             swap_sym = resolve_swap_symbol(ticker, markets)
             if not swap_sym:
-                print(f"   ⚠️ {ticker}: не найден линейный swap на {ex_name.upper()}")
                 continue
             if swap_sym not in d24_cache:
                 d24_cache[swap_sym] = fetch_daily_22msk(exchange, ex_name, swap_sym, close_boundary_ms)
@@ -499,7 +509,6 @@ def scan_market():
             b3, b2, b1 = df.iloc[-1], df.iloc[-2], df.iloc[-3]
             bar_ts = int(b3['ts'])
 
-            # Проверяем, что свеча закрылась недавно (не старше MAX_SIGNAL_AGE_MIN минут)
             age_min = (now_ms - (bar_ts + D1_MS)) / 60000.0
             if age_min < 0 or age_min > MAX_SIGNAL_AGE_MIN:
                 continue
@@ -509,7 +518,6 @@ def scan_market():
             h1, l1 = float(b1['H']), float(b1['L'])
             swap_label = swap_sym.replace(':USDT', '')
 
-            # ЛОНГ: бар 2 закрылся ниже Low бара 1, бар 3 закрылся выше High бара 2, и выше EMA50
             if c2 < l1 and c3 > h2 and c3 > e50:
                 if (ticker, 'ЛОНГ', bar_ts) not in seen_keys and ticker.split('/')[0] not in open_bases:
                     rk = c3 - l2
@@ -520,7 +528,6 @@ def scan_market():
                             'bar_ts': bar_ts, 'rk_pct': rk / c3 * 100.0,
                         })
 
-            # ШОРТ: бар 2 закрылся выше High бара 1, бар 3 закрылся ниже Low бара 2, и ниже EMA50
             elif c2 > h1 and c3 < l2 and c3 < e50:
                 if (ticker, 'ШОРТ', bar_ts) not in seen_keys and ticker.split('/')[0] not in open_bases:
                     rk = h2 - c3
@@ -533,18 +540,16 @@ def scan_market():
         except Exception as e:
             print(f"❌ Ошибка {ticker}: {e}")
 
-    # Сортируем по компактному стопу % (меньше риска на проскальзывание)
     new_signals.sort(key=lambda s: s['rk_pct'])
 
-    sent_count = 0
+    calcs_batch = []
     for sig in new_signals:
         if len(state['trades']) >= MAX_CONCURRENT:
             print(f"⏭️ Пропуск {sig['swap_label']}: лимит {MAX_CONCURRENT} слота")
             break
 
         coin_label = sig['swap_label'].split('/')[0]
-        dep = state['deposit']
-        qty_block = calc_qty_text(dep, RISK_PCT, sig['entry'], sig['risk'], coin_label)
+        rec_lev = safe_leverage(sig['rk_pct'])
 
         msg = (
             f"🚀 <b>СИГНАЛ SMASH DAY (1D · {ex_name.upper()} SWAP)</b>\n\n"
@@ -553,15 +558,16 @@ def scan_market():
             f"📍 <b>Цена входа (лимит Post-Only):</b> <code>{fmt_price(sig['entry'])}</code>\n"
             f"<i>(если за 15–60 мин не налило — вход по рынку)</i>\n"
             f"🛑 <b>Выход по стопу (Stop-Market):</b> <code>{fmt_price(sig['stop'])}</code> ({sig['rk_pct']:.2f}%)\n"
+            f"⚡ <b>Рекомендуемое плечо (Изол.):</b> не выше <b>{rec_lev}x</b>\n"
             f"🎯 <b>Выход по EMA20 (сейчас ориентир):</b> <code>{fmt_price(sig['e20'])}</code>\n"
-            f"<i>(фикс. тейк-профит не ставим — закрытие при закрытии 22:00 МСК за EMA20)</i>\n\n"
-            f"{qty_block}\n"
-            f"<i>(Если депозит изменился — ответьте числом, пересчитаю)</i>"
+            f"<i>(фикс. тейк-профит не ставим — закрытие при закрытии 22:00 МСК за EMA20)</i>"
         )
         send_telegram(msg)
 
-        calc_info = {'entry': sig['entry'], 'risk': sig['risk'], 'coin': coin_label, 'ts': now_ms}
-        state['pending_calc'] = calc_info
+        calcs_batch.append({
+            'entry': sig['entry'], 'risk': sig['risk'], 'coin': coin_label,
+            'lev': rec_lev, 'ts': now_ms
+        })
         state['trades'].append({
             'ticker': sig['ticker'],
             'swap_label': sig['swap_label'],
@@ -579,18 +585,14 @@ def scan_market():
             'bar_ts': sig['bar_ts'], 'ts': now_ms
         })
         open_bases.add(sig['ticker'].split('/')[0])
+
+    if calcs_batch:
+        state['pending_calcs'] = calcs_batch
         save_state(state)
-        sent_count += 1
-
-        # Если сигнал 1 — подождём 60 сек ответ с новым депозитом
-        if len(new_signals) == 1:
-            wait_for_deposit_reply(state, calc_info, WAIT_DEPOSIT_SEC)
-
-    if sent_count == 0 and NOTIFY_NO_SIGNALS:
-        send_telegram(
-            f"📭 <b>Проверка 22:00 МСК ({ex_name.upper()})</b>\n"
-            f"Новых сигналов нет | В работе: <b>{len(state['trades'])}/{MAX_CONCURRENT}</b>"
-        )
+        send_telegram(f"💵 Введите размер вашего депозита (риск {RISK_PCT:g}%):")
+        wait_for_deposit_reply(state, calcs_batch, WAIT_DEPOSIT_SEC)
+    else:
+        print("📭 Новых сигналов нет")
 
     save_state(state)
     print(f"💾 Готово | В работе: {len(state['trades'])}/{MAX_CONCURRENT} | Закрыто: {state['stats']['n']} | Итог: {state['stats']['total_r']:+.2f}R")
