@@ -1,5 +1,18 @@
 {
- "trades": [],
+ "trades": [
+  {
+   "ticker": "ENA/USDT",
+   "swap_label": "ENA/USDT",
+   "direction": "ЛОНГ",
+   "entry": 0.12887,
+   "stop": 0.11467,
+   "last_e20": 0.11214533055334529,
+   "risk": 0.014200000000000018,
+   "open_ts": 1797966000000,
+   "last_ts": 1797966000000,
+   "days_held": 0
+  }
+ ],
  "stats": {
   "n": 0,
   "win": 0,
@@ -9,8 +22,20 @@
   "total_r": 0.0
  },
  "by_ticker": {},
- "seen_signals": [],
+ "seen_signals": [
+  {
+   "ticker": "ENA/USDT",
+   "direction": "ЛОНГ",
+   "bar_ts": 1797966000000,
+   "ts": 1798052596598
+  }
+ ],
  "deposit": 650.0,
  "tg_offset": 0,
- "pending_calc": null
+ "pending_calc": {
+  "entry": 0.12887,
+  "risk": 0.014200000000000018,
+  "coin": "ENA",
+  "ts": 1798052596598
+ }
 }
