@@ -9,18 +9,19 @@ import re
 from datetime import datetime, timezone
 
 # ==============================================================================
-# НАСТРОЙКИ СТРАТЕГИИ: SMASH DAY (1D, 22:00 МСК) | EMA50 | ВЫХОД EMA20
+# НАСТРОЙКИ СТРАТЕГИИ: SMASH DAY (1D, 22:00 МСК) | НАКЛОН EMA50(5Д) | ВЫХОД EMA20
 # ==============================================================================
 TELEGRAM_TOKEN = os.environ.get('TELEGRAM_TOKEN')
 CHAT_ID = str(os.environ.get('CHAT_ID', '')).strip()
 
 EXCHANGE_ORDER = ['okx', 'bybit']   # OKX первым (защита от 403 в GitHub Actions), Bybit резерв
 CLOSE_HOUR_UTC = 19                 # 19:00 UTC = 22:00 МСК (закрытие 24ч-свечи)
-EMA_TREND_LEN = 50                  # фильтр тренда: лонг выше EMA50, шорт ниже EMA50
+EMA_TREND_LEN = 50                  # фильтр тренда: цена + наклон EMA50
+EMA_SLOPE_DAYS = 5                  # EMA50 должна расти/падать за последние 5 дней
 EMA_EXIT_LEN = 20                   # выход по закрытию 24ч-свечи за EMA20
 MIN_RISK_PCT = 0.015                # мин. стоп 1.5% (защита от комиссий)
 MAX_HOLD_DAYS = 45                  # аварийный таймаут: 45 дней
-MAX_CONCURRENT = 4                  # макс. 4 одновременных сделки (по 1 на монету)
+MAX_CONCURRENT = 5                  # макс. 5 одновременных сделок (по 1 на монету)
 MAX_SIGNAL_AGE_MIN = 180            # допускаем задержку запуска GitHub Actions до 3 часов
 
 RISK_PCT = 3.0                      # риск на одну сделку (%)
@@ -227,7 +228,7 @@ def send_telegram(message):
 
 def calc_qty_text(dep, risk_pct, calcs):
     risk_usd = dep * (risk_pct / 100.0)
-    lines = [f"💼 Депозит: <b>${dep:,.2f}</b> | Риск на сделку ({risk_pct:g}%): <b>${risk_usd:.2f}</b>\n"]
+    lines = [f"💼 Депозит: <b>${dep:,.2f}</b> | Риск ({risk_pct:g}%): <b>${risk_usd:.2f}</b>\n"]
     for c in calcs:
         qty = risk_usd / c['risk']
         notional = qty * c['entry']
@@ -235,7 +236,7 @@ def calc_qty_text(dep, risk_pct, calcs):
         margin = notional / lev
         lines.append(
             f"📦 <b>{c['coin']}</b>: <code>{fmt_qty(qty)}</code> {c['coin']}\n"
-            f"   Объём: ~<b>${notional:,.1f}</b> | Плечо: <b>{lev}x</b> (маржа ~${margin:,.1f})"
+            f"   Объём: ~<b>${notional:,.1f}</b> | Плечо (Изол.): <b>{lev}x</b> (маржа ~${margin:,.1f})"
         )
     return "\n".join(lines)
 
@@ -286,9 +287,9 @@ def process_telegram_commands(state):
                     )
                 else:
                     open_lines = "нет"
-                dep_str = f"${state['deposit']:,.2f}" if state.get('deposit', 0) > 0 else "не задан"
+                dep_str = f"${state['deposit']:,.2f}" if state.get('deposit', 0) > 0 else "вводится вручную"
                 send_telegram(
-                    f"ℹ️ <b>Smash Day 1D (22:00 МСК) | Выход EMA20</b>\n"
+                    f"ℹ️ <b>Smash Day 1D (22:00 МСК) | EMA50(5д) + EMA20</b>\n"
                     f"💼 Депозит: <b>{dep_str}</b> | Риск: <b>{RISK_PCT:g}%</b> | Слоты: <b>{len(state['trades'])}/{MAX_CONCURRENT}</b>\n\n"
                     f"📂 <b>В работе:</b>\n{open_lines}\n\n{stats_line(state)}"
                 )
@@ -446,8 +447,8 @@ def update_open_trades(state, exchange, ex_name, markets, close_boundary_ms, d24
                 f"{emoji} <b>СДЕЛКА ЗАКРЫТА: {status} {r_val:+.2f}R</b>\n\n"
                 f"💰 Монета: <b>{tr['swap_label']}</b>\n"
                 f"📊 Направление: <b>{tr['direction']}</b>\n\n"
-                f"📍 <b>Цена входа:</b> <code>{fmt_price(tr['entry'])}</code>\n"
-                f"🚪 <b>Цена выхода:</b> <code>{fmt_price(exit_price)}</code>\n"
+                f"📍 Вход: <code>{fmt_price(tr['entry'])}</code>\n"
+                f"🚪 Выход: <code>{fmt_price(exit_price)}</code>\n"
                 f"🏁 Причина: {reason}\n"
                 f"⏱️ В сделке: {fmt_days(tr['days_held'])}"
                 f"{action_note}\n\n{stats_line(state)}"
@@ -466,7 +467,7 @@ def scan_market():
     now_utc = datetime.now(timezone.utc)
     now_ms = int(now_utc.timestamp() * 1000)
     close_boundary_ms = last_closed_24h_ts(now_ms)
-    print(f"🔍 [SMASH DAY 1D 22:00 МСК | EMA50 | ВЫХОД EMA20 | {MAX_CONCURRENT} сл. | Риск {RISK_PCT:g}%] {now_utc.isoformat()}")
+    print(f"🔍 [SMASH DAY 1D 22:00 МСК | НАКЛОН EMA50({EMA_SLOPE_DAYS}д) | ВЫХОД EMA20 | {MAX_CONCURRENT} сл. | Риск {RISK_PCT:g}%] {now_utc.isoformat()}")
     print(f"   Последнее закрытие 24ч-свечи: {fmt_msk(close_boundary_ms)}")
 
     state = load_state()
@@ -514,11 +515,13 @@ def scan_market():
                 continue
 
             c3 = float(b3['C']); e50 = float(b3['E50']); e20 = float(b3['E20'])
+            e50_prev = float(df.iloc[-1 - EMA_SLOPE_DAYS]['E50'])
             c2, h2, l2 = float(b2['C']), float(b2['H']), float(b2['L'])
             h1, l1 = float(b1['H']), float(b1['L'])
             swap_label = swap_sym.replace(':USDT', '')
 
-            if c2 < l1 and c3 > h2 and c3 > e50:
+            # ЛОНГ: бар 2 закрылся ниже Low бара 1, бар 3 закрылся выше High бара 2, цена > EMA50 и EMA50 растёт 5д
+            if c2 < l1 and c3 > h2 and c3 > e50 and e50 > e50_prev:
                 if (ticker, 'ЛОНГ', bar_ts) not in seen_keys and ticker.split('/')[0] not in open_bases:
                     rk = c3 - l2
                     if rk > 0 and (rk / c3) >= MIN_RISK_PCT:
@@ -528,7 +531,8 @@ def scan_market():
                             'bar_ts': bar_ts, 'rk_pct': rk / c3 * 100.0,
                         })
 
-            elif c2 > h1 and c3 < l2 and c3 < e50:
+            # ШОРТ: бар 2 закрылся выше High бара 1, бар 3 закрылся ниже Low бара 2, цена < EMA50 и EMA50 падает 5д
+            elif c2 > h1 and c3 < l2 and c3 < e50 and e50 < e50_prev:
                 if (ticker, 'ШОРТ', bar_ts) not in seen_keys and ticker.split('/')[0] not in open_bases:
                     rk = h2 - c3
                     if rk > 0 and (rk / c3) >= MIN_RISK_PCT:
@@ -545,7 +549,7 @@ def scan_market():
     calcs_batch = []
     for sig in new_signals:
         if len(state['trades']) >= MAX_CONCURRENT:
-            print(f"⏭️ Пропуск {sig['swap_label']}: лимит {MAX_CONCURRENT} слота")
+            print(f"⏭️ Пропуск {sig['swap_label']}: лимит {MAX_CONCURRENT} слотов")
             break
 
         coin_label = sig['swap_label'].split('/')[0]
