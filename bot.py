@@ -552,15 +552,11 @@ def scan_market():
         rec_lev = safe_leverage(sig['rk_pct'])
 
         msg = (
-            f"🚀 <b>СИГНАЛ SMASH DAY (1D · {ex_name.upper()} SWAP)</b>\n\n"
             f"💰 Монета: <b>{sig['swap_label']}</b>\n"
             f"📊 Направление: <b>{sig['direction']}</b>\n\n"
-            f"📍 <b>Цена входа (лимит Post-Only):</b> <code>{fmt_price(sig['entry'])}</code>\n"
-            f"<i>(если за 15–60 мин не налило — вход по рынку)</i>\n"
-            f"🛑 <b>Выход по стопу (Stop-Market):</b> <code>{fmt_price(sig['stop'])}</code> ({sig['rk_pct']:.2f}%)\n"
-            f"⚡ <b>Рекомендуемое плечо (Изол.):</b> не выше <b>{rec_lev}x</b>\n"
-            f"🎯 <b>Выход по EMA20 (сейчас ориентир):</b> <code>{fmt_price(sig['e20'])}</code>\n"
-            f"<i>(фикс. тейк-профит не ставим — закрытие при закрытии 22:00 МСК за EMA20)</i>"
+            f"📍 Вход: <code>{fmt_price(sig['entry'])}</code>\n"
+            f"🛑 Стоп: <code>{fmt_price(sig['stop'])}</code>\n"
+            f"🎯 Выход: ожидается"
         )
         send_telegram(msg)
 
