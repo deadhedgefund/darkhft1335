@@ -1,0 +1,16 @@
+{
+ "trades": [],
+ "stats": {
+  "n": 0,
+  "win": 0,
+  "be": 0,
+  "loss": 0,
+  "timeout": 0,
+  "total_r": 0.0
+ },
+ "by_ticker": {},
+ "seen_signals": [],
+ "deposit": 650.0,
+ "tg_offset": 0,
+ "pending_calc": null
+}
