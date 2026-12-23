@@ -204,6 +204,7 @@ def load_state():
 def save_state(state):
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     cutoff = now_ms - 14 * D1_MS
+    # Очищаем старые записи
     state['seen_signals'] = [s for s in state.get('seen_signals', []) if s.get('ts', 0) > cutoff]
     state['pending_calcs'] = [p for p in state.get('pending_calcs', []) if (now_ms - p.get('ts', 0)) <= 2 * H1_MS]
     tmp = STATE_FILE + '.tmp'
@@ -304,6 +305,7 @@ def process_telegram_commands(state):
                     state['pending_calcs'] = []
                 else:
                     send_telegram(f"✅ Депозит запомнен: <b>${state['deposit']:,.2f}</b> (риск {RISK_PCT:g}% = ${state['deposit']*RISK_PCT/100:.2f})")
+                save_state(state)
     except Exception as e:
         print(f"⚠️ Ошибка чтения команд TG: {e}")
 
@@ -460,6 +462,7 @@ def update_open_trades(state, exchange, ex_name, markets, close_boundary_ms, d24
             still_open.append(tr)
 
     state['trades'] = still_open
+    save_state(state)
 
 
 # ---------- ГЛАВНЫЙ ЦИКЛ (ЗАПУСК 1 РАЗ В СУТКИ В 22:05 МСК) ----------
@@ -490,14 +493,21 @@ def scan_market():
         save_state(state)
         return
 
-    # 3) Сканируем 25 монет
+    # 3) Список уже занятых базовых монет и уже обработанных сигналов
     open_bases = {tr['ticker'].split('/')[0] for tr in state['trades']}
-    seen_keys = {(s['ticker'], s['direction'], s['bar_ts']) for s in state.get('seen_signals', [])}
+    # Ключ: (базовая_монета, направление, ts_закрытия_дня) — защита от повторов!
+    seen_keys = {(s.get('ticker','').split('/')[0], s.get('direction'), s.get('bar_ts')) for s in state.get('seen_signals', [])}
+
     new_signals = []
 
     print(f"📊 Сканируем {len(TICKERS)} фьючерсов ({ex_name.upper()})...")
     for ticker in TICKERS:
         try:
+            base_coin = ticker.split('/')[0]
+            # Если монета уже открыта в портфеле — не сканируем её повторно!
+            if base_coin in open_bases:
+                continue
+
             swap_sym = resolve_swap_symbol(ticker, markets)
             if not swap_sym:
                 continue
@@ -522,28 +532,29 @@ def scan_market():
 
             # ЛОНГ: бар 2 закрылся ниже Low бара 1, бар 3 закрылся выше High бара 2, цена > EMA50 и EMA50 растёт 5д
             if c2 < l1 and c3 > h2 and c3 > e50 and e50 > e50_prev:
-                if (ticker, 'ЛОНГ', bar_ts) not in seen_keys and ticker.split('/')[0] not in open_bases:
+                if (base_coin, 'ЛОНГ', bar_ts) not in seen_keys:
                     rk = c3 - l2
                     if rk > 0 and (rk / c3) >= MIN_RISK_PCT:
                         new_signals.append({
-                            'ticker': ticker, 'swap_label': swap_label, 'direction': 'ЛОНГ',
+                            'ticker': ticker, 'base_coin': base_coin, 'swap_label': swap_label, 'direction': 'ЛОНГ',
                             'entry': c3, 'stop': l2, 'risk': rk, 'e20': e20, 'e50': e50,
                             'bar_ts': bar_ts, 'rk_pct': rk / c3 * 100.0,
                         })
 
             # ШОРТ: бар 2 закрылся выше High бара 1, бар 3 закрылся ниже Low бара 2, цена < EMA50 и EMA50 падает 5д
             elif c2 > h1 and c3 < l2 and c3 < e50 and e50 < e50_prev:
-                if (ticker, 'ШОРТ', bar_ts) not in seen_keys and ticker.split('/')[0] not in open_bases:
+                if (base_coin, 'ШОРТ', bar_ts) not in seen_keys:
                     rk = h2 - c3
                     if rk > 0 and (rk / c3) >= MIN_RISK_PCT:
                         new_signals.append({
-                            'ticker': ticker, 'swap_label': swap_label, 'direction': 'ШОРТ',
+                            'ticker': ticker, 'base_coin': base_coin, 'swap_label': swap_label, 'direction': 'ШОРТ',
                             'entry': c3, 'stop': h2, 'risk': rk, 'e20': e20, 'e50': e50,
                             'bar_ts': bar_ts, 'rk_pct': rk / c3 * 100.0,
                         })
         except Exception as e:
             print(f"❌ Ошибка {ticker}: {e}")
 
+    # Сортируем по компактному стопу %
     new_signals.sort(key=lambda s: s['rk_pct'])
 
     calcs_batch = []
@@ -555,19 +566,7 @@ def scan_market():
         coin_label = sig['swap_label'].split('/')[0]
         rec_lev = safe_leverage(sig['rk_pct'])
 
-        msg = (
-            f"💰 Монета: <b>{sig['swap_label']}</b>\n"
-            f"📊 Направление: <b>{sig['direction']}</b>\n\n"
-            f"📍 Вход: <code>{fmt_price(sig['entry'])}</code>\n"
-            f"🛑 Стоп: <code>{fmt_price(sig['stop'])}</code>\n"
-            f"🎯 Выход: ожидается"
-        )
-        send_telegram(msg)
-
-        calcs_batch.append({
-            'entry': sig['entry'], 'risk': sig['risk'], 'coin': coin_label,
-            'lev': rec_lev, 'ts': now_ms
-        })
+        # СРАЗУ ЗАПИСЫВАЕМ СИГНАЛ В STATE ДО ОТПРАВКИ, ЧТОБЫ ИСКЛЮЧИТЬ ПОВТОРЫ!
         state['trades'].append({
             'ticker': sig['ticker'],
             'swap_label': sig['swap_label'],
@@ -581,10 +580,30 @@ def scan_market():
             'days_held': 0,
         })
         state.setdefault('seen_signals', []).append({
-            'ticker': sig['ticker'], 'direction': sig['direction'],
-            'bar_ts': sig['bar_ts'], 'ts': now_ms
+            'ticker': sig['ticker'],
+            'direction': sig['direction'],
+            'bar_ts': sig['bar_ts'],
+            'ts': now_ms
         })
-        open_bases.add(sig['ticker'].split('/')[0])
+        open_bases.add(sig['base_coin'])
+        seen_keys.add((sig['base_coin'], sig['direction'], sig['bar_ts']))
+
+        calcs_batch.append({
+            'entry': sig['entry'], 'risk': sig['risk'], 'coin': coin_label,
+            'lev': rec_lev, 'ts': now_ms
+        })
+
+        msg = (
+            f"💰 Монета: <b>{sig['swap_label']}</b>\n"
+            f"📊 Направление: <b>{sig['direction']}</b>\n\n"
+            f"📍 Вход: <code>{fmt_price(sig['entry'])}</code>\n"
+            f"🛑 Стоп: <code>{fmt_price(sig['stop'])}</code>\n"
+            f"🎯 Выход: ожидается"
+        )
+        send_telegram(msg)
+
+    # Железно сохраняем новые сделки на диск ДО ожидания депозита!
+    save_state(state)
 
     if calcs_batch:
         state['pending_calcs'] = calcs_batch
