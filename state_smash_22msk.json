@@ -30,8 +30,8 @@
    "ts": 1798052596598
   }
  ],
- "deposit": 650.0,
- "tg_offset": 0,
+ "deposit": 625.0,
+ "tg_offset": 235505083,
  "pending_calc": {
   "entry": 0.12887,
   "risk": 0.014200000000000018,
