@@ -1,6 +1,5 @@
 import ccxt
 import pandas as pd
-import numpy as np
 import requests
 import os
 import sys
@@ -9,41 +8,42 @@ import time
 import re
 from datetime import datetime, timezone
 
-# === НАСТРОЙКИ СТРАТЕГИИ (H1 KELTNER 2.5 | МАКС 1 | ПАУЗА 24Ч | РИСК 3.5%) ===
+# ==============================================================================
+# НАСТРОЙКИ СТРАТЕГИИ: SMASH DAY (1D, 22:00 МСК) | EMA50 | ВЫХОД EMA20
+# ==============================================================================
 TELEGRAM_TOKEN = os.environ.get('TELEGRAM_TOKEN')
 CHAT_ID = str(os.environ.get('CHAT_ID', '')).strip()
 
-EMA_PERIOD = 20
-ATR_PERIOD = 14
-KC_MULT = 2.5               # ширина канала Кельтнера = EMA20 +- 2.5 * ATR
-PULLBACK_ATR = 0.2          # лимитка на микро-откат 0.2 ATR от закрытия часа
-STOP_ATR = 2.0              # начальный стоп 2.0 ATR от закрытия часа
-TRAIL_ATR = 3.0             # трейлинг 3.0 ATR от лучшего хая/лоя
-LIMIT_WAIT_BARS = 12        # макс. жизнь лимитки: 12 часов
-LIMIT_CANCEL_AWAY_R = 1.5   # отмена лимитки, если цена ушла > 1.5R без нас
-MIN_RISK_PCT = 0.003        # мин. риск 0.3%
-MAX_HOLD_BARS = 180         # макс. удержание ~7.5 суток
-MAX_CONCURRENT = 1          # макс. 1 открытая сделка/ордер одновременно
-PAUSE_AFTER_LOSSES = 2      # пауза после N убыточных сделок подряд
-PAUSE_HOURS = 24            # длительность паузы в часах
-TRAIL_NOTIFY_STEP_R = 0.30  # шаг уведомления о подтяжке стопа (в R)
+EXCHANGE_ORDER = ['okx', 'bybit']   # OKX первым (защита от 403 в GitHub Actions), Bybit резерв
+CLOSE_HOUR_UTC = 19                 # 19:00 UTC = 22:00 МСК (закрытие 24ч-свечи)
+EMA_TREND_LEN = 50                  # фильтр тренда: лонг выше EMA50, шорт ниже EMA50
+EMA_EXIT_LEN = 20                   # выход по закрытию 24ч-свечи за EMA20
+MIN_RISK_PCT = 0.015                # мин. стоп 1.5% (защита от комиссий)
+MAX_HOLD_DAYS = 45                  # аварийный таймаут: 45 дней
+MAX_CONCURRENT = 4                  # макс. 4 одновременных сделки (по 1 на монету)
+MAX_SIGNAL_AGE_MIN = 180            # допускаем задержку запуска GitHub Actions до 3 часов
 
-DEFAULT_DEPOSIT_USD = 1000.0
-RISK_PCT = 3.5              # ровно 3.5% риска на каждую сделку
-WAIT_DEPOSIT_SEC = 60       # ждём прямой ответ 60 сек
+DEFAULT_DEPOSIT_USD = 650.0
+RISK_PCT = 1.0                      # 1.0% (для старта можно 0.5%, потолок 1.5%)
+WAIT_DEPOSIT_SEC = 60               # сколько секунд ждать прямой ответ с депозитом
+NOTIFY_NO_SIGNALS = True            # писать в TG, если в 22:00 МСК сигналов нет
 
-STATE_FILE = 'state.json'
+STATE_FILE = 'state_smash_22msk.json'
 H1_MS = 60 * 60 * 1000
-H4_MS = 4 * 60 * 60 * 1000
+D1_MS = 24 * 60 * 60 * 1000
+TARGET_H1_BARS = 2400               # ~100 дней H1 истории для точного прогрева EMA50
+MIN_DAILY_BARS = 65                 # минимум закрытых 24ч-свечей для расчёта
 
-TESTED_TICKERS = [
-    'BTC/USDT', 'ETH/USDT', 'SOL/USDT', 'XRP/USDT',
-    'ADA/USDT', 'DOGE/USDT', 'AVAX/USDT', 'LINK/USDT',
-    'HYPE/USDT', 'UNI/USDT', 'SUI/USDT', 'NEAR/USDT',
-    'PEPE/USDT', 'WLD/USDT', 'ZEC/USDT',
+TICKERS = [
+    'BTC/USDT', 'ETH/USDT', 'SOL/USDT', 'XRP/USDT', 'ADA/USDT',
+    'DOGE/USDT', 'AVAX/USDT', 'LINK/USDT', 'HYPE/USDT', 'UNI/USDT',
+    'SUI/USDT', 'NEAR/USDT', 'PEPE/USDT', 'WLD/USDT', 'ZEC/USDT',
+    'STRK/USDT', 'AAVE/USDT', 'BNB/USDT', 'ENA/USDT', 'ALGO/USDT',
+    'ONDO/USDT', 'VVV/USDT', 'LTC/USDT', 'XMR/USDT', 'TAO/USDT',
 ]
 
 
+# ---------- ФОРМАТИРОВАНИЕ ----------
 def fmt_price(price):
     if price < 0.01:
         return f"{price:.8f}"
@@ -62,16 +62,16 @@ def fmt_qty(qty):
     return f"{qty:.4f}"
 
 
-def fmt_hours(n):
+def fmt_days(n):
     n = int(n)
     if 11 <= (n % 100) <= 14:
-        word = "часов"
+        word = "дней"
     elif n % 10 == 1:
-        word = "час"
+        word = "день"
     elif n % 10 in (2, 3, 4):
-        word = "часа"
+        word = "дня"
     else:
-        word = "часов"
+        word = "дней"
     return f"{n} {word}"
 
 
@@ -79,29 +79,109 @@ def fmt_msk(ts_ms):
     return datetime.fromtimestamp(ts_ms / 1000 + 3 * 3600, tz=timezone.utc).strftime('%d.%m %H:%M МСК')
 
 
-def resolve_okx_symbol(ticker, markets):
-    """Ищет тикер на споте OKX; если его там нет, пробует бессрочный swap (:USDT)."""
-    m = markets.get(ticker)
-    if m and m.get('active', True):
-        return ticker
-    swap_ticker = f"{ticker}:USDT"
-    m_swap = markets.get(swap_ticker)
-    if m_swap and m_swap.get('active', True):
-        return swap_ticker
+def last_closed_24h_ts(now_ms):
+    """Метка времени последнего закрытия нашей 24ч-свечи (19:00 UTC = 22:00 МСК)."""
+    off_ms = CLOSE_HOUR_UTC * H1_MS
+    shifted = now_ms - off_ms
+    return (shifted // D1_MS) * D1_MS + off_ms
+
+
+# ---------- БИРЖА (СТРОГО USDT-ФЬЮЧЕРСЫ) ----------
+def init_exchange():
+    for name in EXCHANGE_ORDER:
+        try:
+            cls = getattr(ccxt, name)
+            ex = cls({
+                'enableRateLimit': True,
+                'options': {'defaultType': 'swap'},
+                'timeout': 20000,
+            })
+            markets = ex.load_markets()
+            print(f"✅ Подключена биржа: {name.upper()} USDT-SWAP ({len(markets)} рынков)")
+            return name, ex, markets
+        except Exception as e:
+            print(f"⚠️ Не удалось подключиться к {name.upper()}: {e}")
+    raise RuntimeError("Не удалось подключиться ни к одной бирже (OKX / Bybit)")
+
+
+def resolve_swap_symbol(ticker, markets):
+    """Ищет только линейный USDT-перпетуал (поддерживает 1000PEPE и аналоги)."""
+    base = ticker.split('/')[0]
+    for cand in (f"{base}/USDT:USDT", f"1000{base}/USDT:USDT"):
+        m = markets.get(cand)
+        if m and m.get('active', True) and m.get('swap') and m.get('linear'):
+            return cand
     return None
+
+
+def fetch_daily_22msk(exchange, ex_name, swap_symbol, close_boundary_ms):
+    """
+    Скачивает ~100 дней H1-свечей, отсекает незакрытую текущую 24ч-свечу
+    и пересобирает в 24ч-бары с закрытием в 19:00 UTC (22:00 МСК).
+    """
+    limit = 1000 if ex_name == 'bybit' else 100
+    all_c = []
+    cur_end = close_boundary_ms
+    earliest_needed = close_boundary_ms - TARGET_H1_BARS * H1_MS
+
+    while cur_end > earliest_needed:
+        since = cur_end - limit * H1_MS
+        batch = None
+        for att in range(3):
+            try:
+                batch = exchange.fetch_ohlcv(swap_symbol, '1h', since=since, limit=limit)
+                break
+            except Exception:
+                time.sleep(0.8 * (att + 1))
+        if not batch:
+            break
+        all_c.extend(batch)
+        oldest = int(batch[0][0])
+        if oldest < cur_end:
+            cur_end = oldest
+        else:
+            cur_end -= limit * H1_MS
+        if len(batch) < max(5, limit // 4):
+            break
+
+    if not all_c:
+        return None
+
+    df = pd.DataFrame(all_c, columns=['ts', 'O', 'H', 'L', 'C', 'V'])
+    df['ts'] = df['ts'].astype('int64')
+    df = df[df['ts'] < close_boundary_ms].drop_duplicates('ts').sort_values('ts').reset_index(drop=True)
+    if len(df) < MIN_DAILY_BARS * 20:
+        return None
+
+    df['dt'] = pd.to_datetime(df['ts'], unit='ms', utc=True)
+    d24 = (
+        df.set_index('dt')
+        .resample('24h', offset=f'{CLOSE_HOUR_UTC}h')
+        .agg(ts=('ts', 'first'), O=('O', 'first'), H=('H', 'max'),
+             L=('L', 'min'), C=('C', 'last'), cnt=('C', 'count'))
+        .dropna()
+        .reset_index()
+    )
+    # Отбрасываем неполные бары (например, обрезанный самый старый хвост)
+    d24 = d24[d24['cnt'] >= 20].reset_index(drop=True)
+    if len(d24) < MIN_DAILY_BARS:
+        return None
+
+    d24['E20'] = d24['C'].ewm(span=EMA_EXIT_LEN, adjust=False).mean()
+    d24['E50'] = d24['C'].ewm(span=EMA_TREND_LEN, adjust=False).mean()
+    return d24.dropna().reset_index(drop=True)
 
 
 # ---------- СОСТОЯНИЕ ----------
 def load_state():
     if os.path.exists(STATE_FILE):
         try:
-            with open(STATE_FILE) as f:
+            with open(STATE_FILE, 'r', encoding='utf-8') as f:
                 st = json.load(f)
                 st.setdefault('trades', [])
-                st.setdefault('stats', {'n': 0, 'win': 0, 'be': 0, 'loss': 0, 'timeout': 0, 'miss': 0, 'total_r': 0.0})
+                st.setdefault('stats', {'n': 0, 'win': 0, 'be': 0, 'loss': 0, 'timeout': 0, 'total_r': 0.0})
+                st.setdefault('by_ticker', {})
                 st.setdefault('seen_signals', [])
-                st.setdefault('consec_losses', 0)
-                st.setdefault('pause_until_ts', 0)
                 st.setdefault('deposit', DEFAULT_DEPOSIT_USD)
                 st.setdefault('tg_offset', 0)
                 st.setdefault('pending_calc', None)
@@ -110,10 +190,9 @@ def load_state():
             print(f"⚠️ {STATE_FILE} повреждён: {e}")
     return {
         'trades': [],
-        'stats': {'n': 0, 'win': 0, 'be': 0, 'loss': 0, 'timeout': 0, 'miss': 0, 'total_r': 0.0},
+        'stats': {'n': 0, 'win': 0, 'be': 0, 'loss': 0, 'timeout': 0, 'total_r': 0.0},
+        'by_ticker': {},
         'seen_signals': [],
-        'consec_losses': 0,
-        'pause_until_ts': 0,
         'deposit': DEFAULT_DEPOSIT_USD,
         'tg_offset': 0,
         'pending_calc': None,
@@ -122,14 +201,15 @@ def load_state():
 
 def save_state(state):
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    cutoff = now_ms - 3 * 86400000
+    cutoff = now_ms - 14 * D1_MS
     state['seen_signals'] = [s for s in state.get('seen_signals', []) if s.get('ts', 0) > cutoff]
-
-    with open(STATE_FILE, 'w') as f:
+    tmp = STATE_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(state, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, STATE_FILE)
 
 
-# ---------- TELEGRAM, РАСЧЁТ ПОЗИЦИИ И СТАТИСТИКА ----------
+# ---------- TELEGRAM И РАСЧЁТ ПОЗИЦИИ ----------
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     payload = {'chat_id': CHAT_ID, 'text': message, 'parse_mode': 'HTML'}
@@ -138,19 +218,24 @@ def send_telegram(message):
         if r.status_code == 200:
             print("✅ Отправлено в Telegram")
         else:
-            print(f"❌ Telegram вернул {r.status_code}: {r.text}")
+            print(f"❌ Telegram {r.status_code}: {r.text}")
     except Exception as e:
         print(f"❌ Ошибка Telegram: {e}")
 
 
-def calc_qty_text(dep, risk_pct, sig_risk, coin_name):
+def calc_qty_text(dep, risk_pct, entry, sig_risk, label_coin):
     risk_usd = dep * (risk_pct / 100.0)
     qty = risk_usd / sig_risk
-    return f"📦 Размер вашей позиции составляет — <b>{fmt_qty(qty)} {coin_name}</b>"
+    notional = qty * entry
+    lev = notional / dep if dep > 0 else 0.0
+    return (
+        f"📦 Позиция ({label_coin}): <b>{fmt_qty(qty)} {label_coin}</b>\n"
+        f"💵 Объём: ~<b>${notional:,.1f}</b> (риск ${risk_usd:.2f}, плечо ~{lev:.2f}x)"
+    )
 
 
 def extract_deposit_number(text):
-    text = text.replace('$', '').replace('usd', '').replace('usdt', '').strip()
+    text = text.replace('$', '').replace('usd', '').replace('usdt', '').replace(' ', '').strip()
     match = re.search(r'(\d+(?:[.,]\d+)?)', text)
     if match:
         try:
@@ -163,11 +248,9 @@ def extract_deposit_number(text):
 
 
 def process_telegram_commands(state):
-    """Читает входящие сообщения и команды из чата."""
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
-    params = {'offset': state.get('tg_offset', 0), 'timeout': 0}
     try:
-        r = requests.get(url, params=params, timeout=10)
+        r = requests.get(url, params={'offset': state.get('tg_offset', 0), 'timeout': 0}, timeout=10)
         if r.status_code != 200:
             return
         data = r.json()
@@ -178,25 +261,25 @@ def process_telegram_commands(state):
         for upd in data.get('result', []):
             state['tg_offset'] = max(state.get('tg_offset', 0), upd['update_id'] + 1)
             msg = upd.get('message')
-            if not msg:
+            if not msg or str(msg.get('chat', {}).get('id', '')).strip() != CHAT_ID:
                 continue
-
-            msg_chat_id = str(msg.get('chat', {}).get('id', '')).strip()
-            if msg_chat_id != CHAT_ID:
-                continue
-
             raw_text = (msg.get('text') or '').strip()
             if not raw_text:
                 continue
             text = raw_text.lower()
 
             if text in ('/status', 'status', 'статус', '/start', '/help'):
-                pause_str = f"⏸️ Пауза до {fmt_msk(state['pause_until_ts'])}" if now_ms < state.get('pause_until_ts', 0) else "🟢 Активен"
-                open_str = f"{state['trades'][0]['ticker']} {state['trades'][0]['direction']}" if state['trades'] else "нет"
+                if state['trades']:
+                    open_lines = "\n".join(
+                        f"• <b>{tr['swap_label']}</b> {tr['direction']} (вход {fmt_price(tr['entry'])}, SL {fmt_price(tr['stop'])}, {fmt_days(tr['days_held'])})"
+                        for tr in state['trades']
+                    )
+                else:
+                    open_lines = "нет"
                 send_telegram(
-                    f"ℹ️ <b>Статус бота</b>: {pause_str}\n"
-                    f"💼 Депозит: <b>${state['deposit']:,.2f}</b> | Риск: <b>{RISK_PCT:g}%</b>\n"
-                    f"📂 Открытая сделка: {open_str}"
+                    f"ℹ️ <b>Smash Day 1D (22:00 МСК) | Выход EMA20</b>\n"
+                    f"💼 Депозит: <b>${state['deposit']:,.2f}</b> | Риск: <b>{RISK_PCT:g}%</b> | Слоты: <b>{len(state['trades'])}/{MAX_CONCURRENT}</b>\n\n"
+                    f"📂 <b>В работе:</b>\n{open_lines}\n\n{stats_line(state)}"
                 )
                 continue
 
@@ -204,70 +287,49 @@ def process_telegram_commands(state):
             if val is not None:
                 state['deposit'] = round(val, 2)
                 pcalc = state.get('pending_calc')
-                if pcalc and (now_ms - pcalc.get('ts', 0)) <= LIMIT_WAIT_BARS * 3600 * 1000:
-                    send_telegram(calc_qty_text(state['deposit'], RISK_PCT, pcalc['risk'], pcalc['coin']))
-                    print(f"📦 Отправлен расчёт позиции на {state['deposit']}$")
+                if pcalc and (now_ms - pcalc.get('ts', 0)) <= D1_MS:
+                    send_telegram(calc_qty_text(state['deposit'], RISK_PCT, pcalc['entry'], pcalc['risk'], pcalc['coin']))
                 else:
-                    send_telegram(f"✅ Депозит сохранён: <b>${state['deposit']:,.2f}</b> (риск {RISK_PCT:g}%)")
-
+                    send_telegram(f"✅ Депозит сохранён: <b>${state['deposit']:,.2f}</b> (риск {RISK_PCT:g}% = ${state['deposit']*RISK_PCT/100:.2f})")
     except Exception as e:
         print(f"⚠️ Ошибка чтения команд TG: {e}")
 
 
 def wait_for_deposit_reply(state, calc_info, wait_sec=WAIT_DEPOSIT_SEC):
-    """Опрашивает Telegram и ждёт ответ прямо сейчас."""
     deadline = time.time() + wait_sec
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
-    print(f"⏳ Ждём прямой ответ с депозитом ({wait_sec} сек)...")
-
+    print(f"⏳ Ждём ответ с депозитом ({wait_sec} сек)...")
     while time.time() < deadline:
         rem = int(deadline - time.time())
         if rem <= 0:
             break
-        poll_timeout = min(3, rem)
+        pt = min(3, rem)
         try:
-            r = requests.get(
-                url,
-                params={'offset': state.get('tg_offset', 0), 'timeout': poll_timeout},
-                timeout=poll_timeout + 5,
-            )
+            r = requests.get(url, params={'offset': state.get('tg_offset', 0), 'timeout': pt}, timeout=pt + 5)
             if r.status_code != 200:
-                time.sleep(1)
-                continue
+                time.sleep(1); continue
             data = r.json()
             if not data.get('ok'):
-                time.sleep(1)
-                continue
-
+                time.sleep(1); continue
             for upd in data.get('result', []):
                 state['tg_offset'] = max(state.get('tg_offset', 0), upd['update_id'] + 1)
                 msg = upd.get('message')
-                if not msg:
+                if not msg or str(msg.get('chat', {}).get('id', '')).strip() != CHAT_ID:
                     continue
-
-                msg_chat_id = str(msg.get('chat', {}).get('id', '')).strip()
-                if msg_chat_id != CHAT_ID:
-                    continue
-
-                raw_text = (msg.get('text') or '').strip()
-                val = extract_deposit_number(raw_text)
+                val = extract_deposit_number((msg.get('text') or '').strip())
                 if val is not None:
                     state['deposit'] = round(val, 2)
-                    send_telegram(calc_qty_text(state['deposit'], RISK_PCT, calc_info['risk'], calc_info['coin']))
-                    print(f"📦 Моментально отправлен расчёт позиции для депо ${state['deposit']}")
+                    send_telegram(calc_qty_text(state['deposit'], RISK_PCT, calc_info['entry'], calc_info['risk'], calc_info['coin']))
                     save_state(state)
                     return True
-        except Exception as e:
-            print(f"⚠️ Ошибка ожидания депозита: {e}")
+        except Exception:
             time.sleep(1)
-
-    print("⌛ Прямой ответ не поступил. Если напишете позже — бот ответит в ближайшем запуске.")
     return False
 
 
-def update_ticker_stats(state, ticker, status, r):
+def update_ticker_stats(state, label, r):
     bt = state.setdefault('by_ticker', {})
-    row = bt.setdefault(ticker, {'n': 0, 'pos': 0, 'win': 0, 'be': 0, 'loss': 0, 'total_r': 0.0})
+    row = bt.setdefault(label, {'n': 0, 'pos': 0, 'be': 0, 'loss': 0, 'total_r': 0.0})
     row['n'] += 1
     row['total_r'] = round(row['total_r'] + r, 2)
     if r > 0:
@@ -276,265 +338,99 @@ def update_ticker_stats(state, ticker, status, r):
         row['be'] += 1
     else:
         row['loss'] += 1
-    if status == 'WIN':
-        row['win'] += 1
 
 
 def stats_line(state):
     s = state['stats']
     if s['n'] == 0:
         return "📊 Статистика: закрытых сделок пока нет"
-
     bt = state.get('by_ticker', {})
-    header = f"{'Монета':<6} {'Сд':>2} {'+':>2} {'BE':>2} {'-':>2} {'WR%':>4} {'Итог':>8}"
+    header = f"{'Монета':<8} {'Сд':>2} {'+':>2} {'-':>2} {'WR%':>4} {'Итог':>8}"
     sep = "-" * len(header)
     lines = [header, sep]
-
-    sum_pos = sum_win = 0
     for k in sorted(bt.keys()):
         row = bt[k]
-        if row['n'] == 0:
-            continue
-        label = k.replace('/USDT', '')[:6]
+        if row['n'] == 0: continue
         wr = round(row['pos'] / row['n'] * 100)
-        lines.append(
-            f"{label:<6} {row['n']:>2} {row['pos']:>2} {row['be']:>2} {row['loss']:>2} {wr:>3}% {row['total_r']:>+7.2f}R"
-        )
-        sum_pos += row['pos']
-        sum_win += row['win']
-
+        lines.append(f"{k.replace('/USDT','')[:8]:<8} {row['n']:>2} {row['pos']:>2} {row['loss']:>2} {wr:>3}% {row['total_r']:>+7.2f}R")
     lines.append(sep)
-    tot_pos = sum_pos + max(0, s['win'] - sum_win)
-    tot_loss = max(0, s['n'] - tot_pos - s['be'])
-    tot_wr = round(tot_pos / s['n'] * 100) if s['n'] > 0 else 0
-    lines.append(
-        f"{'ИТОГО':<6} {s['n']:>2} {tot_pos:>2} {s['be']:>2} {tot_loss:>2} {tot_wr:>3}% {s['total_r']:>+7.2f}R"
-    )
-
-    ev = s['total_r'] / s['n'] if s['n'] > 0 else 0.0
-    table_str = "\n".join(lines)
-    return (f"<pre>{table_str}</pre>\n"
-            f"💰 Суммарно: {s['total_r']:+.2f}R | EV: {ev:+.2f}R")
+    tot_wr = round(s['win'] / s['n'] * 100) if s['n'] > 0 else 0
+    lines.append(f"{'ИТОГО':<8} {s['n']:>2} {s['win']:>2} {s['loss']:>2} {tot_wr:>3}% {s['total_r']:>+7.2f}R")
+    ev = s['total_r'] / s['n']
+    return f"<pre>{chr(10).join(lines)}</pre>\n💰 Суммарно: <b>{s['total_r']:+.2f}R</b> | EV: {ev:+.2f}R"
 
 
-# ---------- ДАННЫЕ И ИНДИКАТОРЫ (OKX - БЕЗ 403 FORBIDDEN) ----------
-def fetch_h1_with_indicators(exchange, ohlcv_symbol):
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    current_h1_open = (now_ms // H1_MS) * H1_MS
-
-    candles = exchange.fetch_ohlcv(ohlcv_symbol, '1h', limit=150)
-    if not candles:
-        return None
-    df = pd.DataFrame(candles, columns=['ts', 'O', 'H', 'L', 'C', 'V'])
-    df = df[df['ts'] < current_h1_open].sort_values('ts').reset_index(drop=True)
-    if len(df) < 50:
-        return None
-
-    tr = pd.concat([
-        df['H'] - df['L'],
-        (df['H'] - df['C'].shift(1)).abs(),
-        (df['L'] - df['C'].shift(1)).abs(),
-    ], axis=1).max(axis=1)
-    df['ATR'] = tr.rolling(ATR_PERIOD).mean()
-    df['EMA20'] = df['C'].ewm(span=EMA_PERIOD, adjust=False).mean()
-    df['KC_UP'] = df['EMA20'] + KC_MULT * df['ATR']
-    df['KC_DN'] = df['EMA20'] - KC_MULT * df['ATR']
-    return df.dropna().reset_index(drop=True)
-
-
-def fetch_h4_trend(exchange, ohlcv_symbol):
-    """Возвращает ('UP' / 'DOWN') строго по последнему закрытому H4 бару."""
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    current_h4_open = (now_ms // H4_MS) * H4_MS
-
-    candles = exchange.fetch_ohlcv(ohlcv_symbol, '4h', limit=100)
-    if not candles:
-        return None
-    df = pd.DataFrame(candles, columns=['ts', 'O', 'H', 'L', 'C', 'V'])
-    df = df[df['ts'] < current_h4_open].sort_values('ts').reset_index(drop=True)
-    if len(df) < 50:
-        return None
-    ema20 = float(df['C'].ewm(span=20, adjust=False).mean().iloc[-1])
-    ema50 = float(df['C'].ewm(span=50, adjust=False).mean().iloc[-1])
-    return ('UP' if ema20 > ema50 else 'DOWN', ema20, ema50)
-
-
-# ---------- УЧЁТ ОТКРЫТЫХ СДЕЛОК (ЛИМИТНИК + ТРЕЙЛИНГ) ----------
-def update_open_trades(state, exchange, markets):
+# ---------- СОПРОВОЖДЕНИЕ ОТКРЫТЫХ СДЕЛОК (СТОП И ВЫХОД ПО EMA20) ----------
+def update_open_trades(state, exchange, ex_name, markets, close_boundary_ms, d24_cache):
     still_open = []
-    h1_cache = {}
-
     for tr in state['trades']:
         try:
-            ohlcv_symbol = tr.get('ohlcv_symbol') or resolve_okx_symbol(tr['ticker'], markets)
-            if not ohlcv_symbol:
-                still_open.append(tr)
-                continue
-
-            if ohlcv_symbol not in h1_cache:
-                h1_cache[ohlcv_symbol] = fetch_h1_with_indicators(exchange, ohlcv_symbol)
-            df = h1_cache[ohlcv_symbol]
-
+            swap_sym = resolve_swap_symbol(tr['ticker'], markets)
+            if not swap_sym:
+                still_open.append(tr); continue
+            if swap_sym not in d24_cache:
+                d24_cache[swap_sym] = fetch_daily_22msk(exchange, ex_name, swap_sym, close_boundary_ms)
+            df = d24_cache[swap_sym]
             if df is None:
-                still_open.append(tr)
-                continue
+                still_open.append(tr); continue
 
             new_bars = df[df['ts'] > tr['last_ts']].reset_index(drop=True)
             if new_bars.empty:
-                still_open.append(tr)
-                continue
+                still_open.append(tr); continue
 
-            trail_mult = tr.get('trail_atr', TRAIL_ATR)
             outcome = None
-
             for _, row in new_bars.iterrows():
-                h, l, c, atr = float(row['H']), float(row['L']), float(row['C']), float(row['ATR'])
+                h, l, c, e20 = float(row['H']), float(row['L']), float(row['C']), float(row['E20'])
                 tr['last_ts'] = int(row['ts'])
-
-                if not tr.get('active', False):
-                    tr['wait_bars'] = tr.get('wait_bars', 0) + 1
-
-                    if tr['direction'] == 'ЛОНГ':
-                        if l <= tr['entry']:
-                            tr['active'] = True
-                            if l <= tr['stop']:
-                                outcome = ('LOSS', -1.0, 'стоп в свече активации', tr['stop'])
-                                break
-                        else:
-                            away_r = (h - tr['entry']) / tr['risk']
-                            tr['max_away_r'] = max(tr.get('max_away_r', 0.0), away_r)
-                            if tr['max_away_r'] >= LIMIT_CANCEL_AWAY_R:
-                                outcome = ('MISS', 0.0, f'цена ушла >{LIMIT_CANCEL_AWAY_R:g}R без нас', None)
-                                break
-                            if tr['wait_bars'] >= LIMIT_WAIT_BARS:
-                                outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {fmt_hours(LIMIT_WAIT_BARS)}', None)
-                                break
-                    else:
-                        if h >= tr['entry']:
-                            tr['active'] = True
-                            if h >= tr['stop']:
-                                outcome = ('LOSS', -1.0, 'стоп в свече активации', tr['stop'])
-                                break
-                        else:
-                            away_r = (tr['entry'] - l) / tr['risk']
-                            tr['max_away_r'] = max(tr.get('max_away_r', 0.0), away_r)
-                            if tr['max_away_r'] >= LIMIT_CANCEL_AWAY_R:
-                                outcome = ('MISS', 0.0, f'цена ушла >{LIMIT_CANCEL_AWAY_R:g}R без нас', None)
-                                break
-                            if tr['wait_bars'] >= LIMIT_WAIT_BARS:
-                                outcome = ('MISS', 0.0, f'цена не откатила до лимитника за {fmt_hours(LIMIT_WAIT_BARS)}', None)
-                                break
-
-                    if not tr.get('active', False):
-                        continue
-
-                tr['bars_held'] = tr.get('bars_held', 0) + 1
+                tr['days_held'] = tr.get('days_held', 0) + 1
 
                 if tr['direction'] == 'ЛОНГ':
                     if l <= tr['stop']:
-                        r_val = round((tr['stop'] - tr['entry']) / tr['risk'], 2)
-                        status = 'WIN' if r_val > 0 else ('BE' if r_val == 0 else 'LOSS')
-                        reason = f"трейлинг-стоп ({r_val:+.2f}R)" if r_val >= 0 else "стоп-лосс"
-                        outcome = (status, r_val, reason, tr['stop'])
-                        break
-                    tr['best'] = max(tr['best'], h)
-                    tr['stop'] = max(tr['stop'], tr['best'] - trail_mult * atr)
+                        outcome = ('LOSS', -1.0, 'стоп-лосс', tr['stop']); break
+                    if c < e20:
+                        r_val = round((c - tr['entry']) / tr['risk'], 2)
+                        st = 'WIN' if r_val > 0 else ('BE' if r_val == 0 else 'LOSS')
+                        outcome = (st, r_val, f"закрытие дня ниже EMA20 ({fmt_price(e20)})", c); break
                 else:
                     if h >= tr['stop']:
-                        r_val = round((tr['entry'] - tr['stop']) / tr['risk'], 2)
-                        status = 'WIN' if r_val > 0 else ('BE' if r_val == 0 else 'LOSS')
-                        reason = f"трейлинг-стоп ({r_val:+.2f}R)" if r_val >= 0 else "стоп-лосс"
-                        outcome = (status, r_val, reason, tr['stop'])
-                        break
-                    tr['best'] = min(tr['best'], l)
-                    tr['stop'] = min(tr['stop'], tr['best'] + trail_mult * atr)
+                        outcome = ('LOSS', -1.0, 'стоп-лосс', tr['stop']); break
+                    if c > e20:
+                        r_val = round((tr['entry'] - c) / tr['risk'], 2)
+                        st = 'WIN' if r_val > 0 else ('BE' if r_val == 0 else 'LOSS')
+                        outcome = (st, r_val, f"закрытие дня выше EMA20 ({fmt_price(e20)})", c); break
 
-                if tr['bars_held'] >= MAX_HOLD_BARS:
-                    r_val = round(((c - tr['entry']) / tr['risk'] if tr['direction'] == 'ЛОНГ' else (tr['entry'] - c) / tr['risk']), 2)
-                    status = 'WIN' if r_val > 0 else ('BE' if r_val == 0 else 'LOSS')
-                    outcome = ('TIMEOUT', r_val, f"таймаут H1 ({r_val:+.2f}R)", c)
-                    break
+                if tr['days_held'] >= MAX_HOLD_DAYS:
+                    r_val = round(((c - tr['entry']) / tr['risk']) if tr['direction'] == 'ЛОНГ' else ((tr['entry'] - c) / tr['risk']), 2)
+                    outcome = ('TIMEOUT', r_val, f"таймаут {MAX_HOLD_DAYS} дн.", c); break
 
             if outcome is None:
-                if tr.get('active', False):
-                    notified_stop = tr.get('notified_stop', tr['stop'])
-                    if tr['direction'] == 'ЛОНГ':
-                        step_r = (tr['stop'] - notified_stop) / tr['risk']
-                    else:
-                        step_r = (notified_stop - tr['stop']) / tr['risk']
-
-                    if step_r >= TRAIL_NOTIFY_STEP_R:
-                        tr['notified_stop'] = tr['stop']
-                        msg_trail = f"""🔄 <b>ПЕРЕНЕСТИ СТОП</b>
-
-💰 Монета: <b>{tr['ticker']}</b>
-📊 Направление: <b>{tr['direction']}</b>
-📍 Вход: {fmt_price(tr['entry'])}
-🛡️ <b>Перенести стоп на:</b> {fmt_price(tr['stop'])}
-⏱️ В сделке: {fmt_hours(tr['bars_held'])}"""
-                        send_telegram(msg_trail)
-                        print(f"🔄 Trail {tr['ticker']} {tr['direction']} → стоп {fmt_price(tr['stop'])}")
-
                 still_open.append(tr)
                 continue
 
-            status, r, reason, exit_price = outcome
+            status, r_val, reason, exit_price = outcome
             s = state['stats']
-            state['pending_calc'] = None
+            s['n'] += 1
+            s['total_r'] = round(s['total_r'] + r_val, 2)
+            if status == 'TIMEOUT': s['timeout'] += 1
+            if r_val > 0: s['win'] += 1
+            elif r_val == 0: s['be'] += 1
+            else: s['loss'] += 1
 
-            if status == 'MISS':
-                s['miss'] = s.get('miss', 0) + 1
-                msg = f"""⏸️ <b>ПРОМАХ: лимитник не исполнился</b>
+            update_ticker_stats(state, tr['swap_label'], r_val)
+            emoji = '🏆' if r_val > 0 else ('➖' if r_val == 0 else '❌')
+            action_note = "\n\n⚡ <b>Закройте позицию по рынку вручную (если не выбило стоп)!</b>" if 'EMA20' in reason or 'таймаут' in reason else ""
 
-💰 Монета: <b>{tr['ticker']}</b>
-📊 Направление: <b>{tr['direction']}</b>
-📍 Ордер на откат: {fmt_price(tr['entry'])}
-🏁 Причина: {reason}
-💵 Убытка нет
-
-{stats_line(state)}"""
-            else:
-                s['n'] += 1
-                s['total_r'] = round(s['total_r'] + r, 2)
-                if status == 'TIMEOUT':
-                    s['timeout'] += 1
-                    if r > 0: s['win'] += 1
-                    elif r == 0: s['be'] += 1
-                    else: s['loss'] += 1
-                else:
-                    key = 'win' if status == 'WIN' else 'be' if status == 'BE' else 'loss'
-                    s[key] += 1
-
-                pause_note = ""
-                if r <= 0:
-                    state['consec_losses'] = state.get('consec_losses', 0) + 1
-                    if state['consec_losses'] >= PAUSE_AFTER_LOSSES:
-                        pause_until = tr['last_ts'] + H1_MS + PAUSE_HOURS * 3600 * 1000
-                        state['pause_until_ts'] = pause_until
-                        state['consec_losses'] = 0
-                        pause_note = f"\n\n⏸️ <b>2 стопа подряд: пауза {PAUSE_HOURS} ч до {fmt_msk(pause_until)}</b>"
-                else:
-                    state['consec_losses'] = 0
-
-                update_ticker_stats(state, tr['ticker'], status if r > 0 else ('BE' if r == 0 else 'LOSS'), r)
-                emoji = '🏆' if r > 0 else ('➖' if r == 0 else '❌')
-                title_st = f"{status} {r:+.2f}R"
-                bars_open = tr.get('bars_held', 0)
-
-                msg = f"""{emoji} <b>СДЕЛКА ЗАКРЫТА: {title_st}</b>
-
-💰 Монета: <b>{tr['ticker']}</b>
-📊 Направление: <b>{tr['direction']}</b>
-📍 Вход: {fmt_price(tr['entry'])}
-🚪 Выход: {fmt_price(exit_price)}
-🏁 Причина: {reason}
-⏱️ В сделке: {fmt_hours(bars_open)}
-
-{stats_line(state)}{pause_note}"""
-
+            msg = (
+                f"{emoji} <b>СДЕЛКА ЗАКРЫТА: {status} {r_val:+.2f}R</b>\n\n"
+                f"💰 Монета: <b>{tr['swap_label']}</b>\n"
+                f"📊 Направление: <b>{tr['direction']}</b>\n"
+                f"📍 Вход: {fmt_price(tr['entry'])} → Выход: {fmt_price(exit_price)}\n"
+                f"🏁 Причина: {reason}\n"
+                f"⏱️ В сделке: {fmt_days(tr['days_held'])}"
+                f"{action_note}\n\n{stats_line(state)}"
+            )
             send_telegram(msg)
-            print(f"🏁 {tr['ticker']} {tr['direction']} → {status} {r:+.2f}R ({reason})")
-
+            print(f"🏁 {tr['swap_label']} {tr['direction']} → {status} {r_val:+.2f}R ({reason})")
         except Exception as e:
             print(f"⚠️ Ошибка проверки {tr['ticker']}: {e}")
             still_open.append(tr)
@@ -542,177 +438,147 @@ def update_open_trades(state, exchange, markets):
     state['trades'] = still_open
 
 
-# ---------- ГЛАВНЫЙ ЦИКЛ ----------
+# ---------- ГЛАВНЫЙ ЦИКЛ (ЗАПУСК 1 РАЗ В СУТКИ В 22:05 МСК) ----------
 def scan_market():
     now_utc = datetime.now(timezone.utc)
     now_ms = int(now_utc.timestamp() * 1000)
-    print(f"🔍 [CRYPTO H1 Keltner {KC_MULT} | OKX | Макс {MAX_CONCURRENT} | Риск {RISK_PCT:g}%] {now_utc.isoformat()}")
-    state = load_state()
+    close_boundary_ms = last_closed_24h_ts(now_ms)
+    print(f"🔍 [SMASH DAY 1D 22:00 МСК | EMA50 | ВЫХОД EMA20 | {MAX_CONCURRENT} сл. | Риск {RISK_PCT:g}%] {now_utc.isoformat()}")
+    print(f"   Последнее закрытие 24ч-свечи: {fmt_msk(close_boundary_ms)}")
 
-    # 0) Проверяем входящие команды (/status или число депозита)
+    state = load_state()
     process_telegram_commands(state)
 
-    # Используем OKX для защиты от блокировок GitHub Actions (403 Forbidden)
-    exchange = ccxt.okx({'enableRateLimit': True})
-    markets = exchange.load_markets()
+    ex_name, exchange, markets = init_exchange()
+    d24_cache = {}
 
-    # 1) Сопровождаем открытые позиции
+    # 1) Сопровождаем открытые позиции (проверка SL / выход по EMA20)
     if state['trades']:
-        print(f"📂 Открытых ордеров/сделок: {len(state['trades'])}")
-        update_open_trades(state, exchange, markets)
+        print(f"📂 Открытых сделок: {len(state['trades'])}")
+        update_open_trades(state, exchange, ex_name, markets, close_boundary_ms, d24_cache)
 
-    # 2) Проверяем 24-часовую паузу после 2 стопов подряд
-    pause_until = state.get('pause_until_ts', 0)
-    if now_ms < pause_until:
-        print(f"⏸️ Активна пауза 24ч (до {fmt_msk(pause_until)}), новые входы не ищем")
+    # 2) Проверяем лимит слотов
+    free_slots = MAX_CONCURRENT - len(state['trades'])
+    if free_slots <= 0:
+        print(f"⏸️ Все слоты заняты ({len(state['trades'])}/{MAX_CONCURRENT})")
+        if NOTIFY_NO_SIGNALS:
+            send_telegram(f"📋 <b>Проверка 22:00 МСК ({ex_name.upper()})</b>\nВсе слоты заняты ({len(state['trades'])}/{MAX_CONCURRENT}), новых входов не ищем.")
         save_state(state)
         return
 
-    # 3) Проверяем торговое окно (08:00–00:00 МСК = 05:00–21:00 UTC)
-    cur_hour_utc = now_utc.hour
-    if not (5 <= cur_hour_utc <= 20 or (cur_hour_utc == 21 and now_utc.minute <= 5)):
-        print(f"⏸️ Ночное время ({now_utc.strftime('%H:%M')} UTC), новые входы не ищем")
-        save_state(state)
-        return
-
-    # 4) Проверяем лимит одновременных сделок
-    if len(state['trades']) >= MAX_CONCURRENT:
-        print(f"⏸️ В работе уже есть сделка ({len(state['trades'])}/{MAX_CONCURRENT}), новые входы пропускаем")
-        save_state(state)
-        return
-
-    print(f"📊 Сканируем {len(TESTED_TICKERS)} монет...")
-    open_keys = {(t['ticker'], t['direction']) for t in state['trades']}
+    # 3) Сканируем 25 монет
+    open_bases = {tr['ticker'].split('/')[0] for tr in state['trades']}
     seen_keys = {(s['ticker'], s['direction'], s['bar_ts']) for s in state.get('seen_signals', [])}
     new_signals = []
 
-    for ticker in TESTED_TICKERS:
+    print(f"📊 Сканируем {len(TICKERS)} фьючерсов ({ex_name.upper()})...")
+    for ticker in TICKERS:
         try:
-            ohlcv_symbol = resolve_okx_symbol(ticker, markets)
-            if not ohlcv_symbol:
+            swap_sym = resolve_swap_symbol(ticker, markets)
+            if not swap_sym:
+                print(f"   ⚠️ {ticker}: не найден линейный swap на {ex_name.upper()}")
+                continue
+            if swap_sym not in d24_cache:
+                d24_cache[swap_sym] = fetch_daily_22msk(exchange, ex_name, swap_sym, close_boundary_ms)
+            df = d24_cache[swap_sym]
+            if df is None or len(df) < MIN_DAILY_BARS:
                 continue
 
-            df = fetch_h1_with_indicators(exchange, ohlcv_symbol)
-            if df is None or len(df) < 5:
+            b3, b2, b1 = df.iloc[-1], df.iloc[-2], df.iloc[-3]
+            bar_ts = int(b3['ts'])
+
+            # Проверяем, что свеча закрылась недавно (не старше MAX_SIGNAL_AGE_MIN минут)
+            age_min = (now_ms - (bar_ts + D1_MS)) / 60000.0
+            if age_min < 0 or age_min > MAX_SIGNAL_AGE_MIN:
                 continue
 
-            last = df.iloc[-1]
-            prev = df.iloc[-2]
-            bar_ts = int(last['ts'])
+            c3 = float(b3['C']); e50 = float(b3['E50']); e20 = float(b3['E20'])
+            c2, h2, l2 = float(b2['C']), float(b2['H']), float(b2['L'])
+            h1, l1 = float(b1['H']), float(b1['L'])
+            swap_label = swap_sym.replace(':USDT', '')
 
-            age_min = (now_ms - (bar_ts + H1_MS)) / 60000
-            if age_min > 75:
-                continue
+            # ЛОНГ: бар 2 закрылся ниже Low бара 1, бар 3 закрылся выше High бара 2, и выше EMA50
+            if c2 < l1 and c3 > h2 and c3 > e50:
+                if (ticker, 'ЛОНГ', bar_ts) not in seen_keys and ticker.split('/')[0] not in open_bases:
+                    rk = c3 - l2
+                    if rk > 0 and (rk / c3) >= MIN_RISK_PCT:
+                        new_signals.append({
+                            'ticker': ticker, 'swap_label': swap_label, 'direction': 'ЛОНГ',
+                            'entry': c3, 'stop': l2, 'risk': rk, 'e20': e20, 'e50': e50,
+                            'bar_ts': bar_ts, 'rk_pct': rk / c3 * 100.0,
+                        })
 
-            c, atr = float(last['C']), float(last['ATR'])
-            kc_up, kc_dn = float(last['KC_UP']), float(last['KC_DN'])
-            prev_c = float(prev['C'])
-            prev_kc_up, prev_kc_dn = float(prev['KC_UP']), float(prev['KC_DN'])
-
-            is_bull_break = (c > kc_up and prev_c <= prev_kc_up)
-            is_bear_break = (c < kc_dn and prev_c >= prev_kc_dn)
-
-            if not (is_bull_break or is_bear_break):
-                continue
-
-            h4_info = fetch_h4_trend(exchange, ohlcv_symbol)
-            if h4_info is None:
-                continue
-            h4_trend, _, _ = h4_info
-
-            if is_bull_break:
-                if (ticker, 'ЛОНГ', bar_ts) in seen_keys:
-                    continue
-                if h4_trend != 'UP':
-                    print(f"   ℹ️ {ticker}: пробой вверх, но H4 тренд DOWN — отфильтровано")
-                    continue
-
-                entry = c - PULLBACK_ATR * atr
-                stop = c - STOP_ATR * atr
-                risk = entry - stop
-                if risk > 0 and (risk / entry) >= MIN_RISK_PCT:
-                    new_signals.append({
-                        'ticker': ticker, 'ohlcv_symbol': ohlcv_symbol,
-                        'direction': 'ЛОНГ', 'entry': entry, 'stop': stop,
-                        'risk': risk, 'bar_ts': bar_ts,
-                        'strength': (c - kc_up) / atr,
-                    })
-
-            elif is_bear_break:
-                if (ticker, 'ШОРТ', bar_ts) in seen_keys:
-                    continue
-                if h4_trend != 'DOWN':
-                    print(f"   ℹ️ {ticker}: пробой вниз, но H4 тренд UP — отфильтровано")
-                    continue
-
-                entry = c + PULLBACK_ATR * atr
-                stop = c + STOP_ATR * atr
-                risk = stop - entry
-                if risk > 0 and (risk / entry) >= MIN_RISK_PCT:
-                    new_signals.append({
-                        'ticker': ticker, 'ohlcv_symbol': ohlcv_symbol,
-                        'direction': 'ШОРТ', 'entry': entry, 'stop': stop,
-                        'risk': risk, 'bar_ts': bar_ts,
-                        'strength': (kc_dn - c) / atr,
-                    })
-
+            # ШОРТ: бар 2 закрылся выше High бара 1, бар 3 закрылся ниже Low бара 2, и ниже EMA50
+            elif c2 > h1 and c3 < l2 and c3 < e50:
+                if (ticker, 'ШОРТ', bar_ts) not in seen_keys and ticker.split('/')[0] not in open_bases:
+                    rk = h2 - c3
+                    if rk > 0 and (rk / c3) >= MIN_RISK_PCT:
+                        new_signals.append({
+                            'ticker': ticker, 'swap_label': swap_label, 'direction': 'ШОРТ',
+                            'entry': c3, 'stop': h2, 'risk': rk, 'e20': e20, 'e50': e50,
+                            'bar_ts': bar_ts, 'rk_pct': rk / c3 * 100.0,
+                        })
         except Exception as e:
             print(f"❌ Ошибка {ticker}: {e}")
 
-    new_signals.sort(key=lambda s: s['strength'])
+    # Сортируем по силе (компактному стопу % — меньше риска на проскальзывание)
+    new_signals.sort(key=lambda s: s['rk_pct'])
 
+    sent_count = 0
     for sig in new_signals:
         if len(state['trades']) >= MAX_CONCURRENT:
-            print(f"⏭️ Пропуск {sig['ticker']}: лимит {MAX_CONCURRENT} сделка")
+            print(f"⏭️ Пропуск {sig['swap_label']}: лимит {MAX_CONCURRENT} слота")
             break
-        if (sig['ticker'], sig['direction']) in open_keys:
-            continue
 
-        coin_name = sig['ticker'].split('/')[0]
-        msg = f"""💰 Монета: <b>{sig['ticker']}</b>
-📊 Направление: <b>{sig['direction']}</b>
+        coin_label = sig['swap_label'].split('/')[0]
+        dep = state['deposit']
+        qty_block = calc_qty_text(dep, RISK_PCT, sig['entry'], sig['risk'], coin_label)
 
-📍 Вход: {fmt_price(sig['entry'])}
-🛑 Стоп: {fmt_price(sig['stop'])}"""
+        msg = (
+            f"🚀 <b>СИГНАЛ SMASH DAY (1D · {ex_name.upper()} SWAP)</b>\n\n"
+            f"💰 Монета: <b>{sig['swap_label']}</b>\n"
+            f"📊 Направление: <b>{sig['direction']}</b>\n"
+            f"📍 Вход (по рынку сейчас): <b>{fmt_price(sig['entry'])}</b>\n"
+            f"🛑 Стоп-лосс: <b>{fmt_price(sig['stop'])}</b> ({sig['rk_pct']:.2f}%)\n"
+            f"🎯 Выход: по закрытию 22:00 МСК за <b>EMA20</b> (~{fmt_price(sig['e20'])})\n\n"
+            f"{qty_block}\n"
+            f"<i>(Если депозит изменился — ответьте числом, пересчитаю)</i>"
+        )
         send_telegram(msg)
 
-        # Сразу записываем сигнал и сохраняем на диск ДО ожидания ответа
-        calc_info = {'ticker': sig['ticker'], 'coin': coin_name, 'risk': sig['risk'], 'ts': now_ms}
+        calc_info = {'entry': sig['entry'], 'risk': sig['risk'], 'coin': coin_label, 'ts': now_ms}
         state['pending_calc'] = calc_info
         state['trades'].append({
             'ticker': sig['ticker'],
-            'ohlcv_symbol': sig['ohlcv_symbol'],
+            'swap_label': sig['swap_label'],
             'direction': sig['direction'],
             'entry': sig['entry'],
             'stop': sig['stop'],
-            'notified_stop': sig['stop'],
-            'best': sig['entry'],
             'risk': sig['risk'],
-            'trail_atr': TRAIL_ATR,
-            'active': False,
-            'wait_bars': 0,
-            'max_away_r': 0.0,
             'open_ts': sig['bar_ts'],
             'last_ts': sig['bar_ts'],
-            'bars_held': 0,
+            'days_held': 0,
         })
         state.setdefault('seen_signals', []).append({
-            'ticker': sig['ticker'],
-            'direction': sig['direction'],
-            'bar_ts': sig['bar_ts'],
-            'ts': now_ms
+            'ticker': sig['ticker'], 'direction': sig['direction'],
+            'bar_ts': sig['bar_ts'], 'ts': now_ms
         })
-        open_keys.add((sig['ticker'], sig['direction']))
+        open_bases.add(sig['ticker'].split('/')[0])
         save_state(state)
+        sent_count += 1
 
-        send_telegram("💵 Введите размер вашего депозита:")
-        wait_for_deposit_reply(state, calc_info, WAIT_DEPOSIT_SEC)
+        # Если сигнал 1 — подождём 60 сек ответ с новым депозитом
+        if len(new_signals) == 1:
+            wait_for_deposit_reply(state, calc_info, WAIT_DEPOSIT_SEC)
 
-    if not new_signals:
-        print("📭 Пробоев канала Кельтнера 2.5 по тренду H4 не найдено")
+    if sent_count == 0 and NOTIFY_NO_SIGNALS:
+        send_telegram(
+            f"📭 <b>Проверка 22:00 МСК ({ex_name.upper()})</b>\n"
+            f"Новых сигналов нет | В работе: <b>{len(state['trades'])}/{MAX_CONCURRENT}</b>"
+        )
 
     save_state(state)
-    print(f"💾 {STATE_FILE}: в работе {len(state['trades'])}/{MAX_CONCURRENT}, закрыто {state['stats']['n']}, суммарно {state['stats']['total_r']:+.2f}R")
+    print(f"💾 Готово | В работе: {len(state['trades'])}/{MAX_CONCURRENT} | Закрыто: {state['stats']['n']} | Итог: {state['stats']['total_r']:+.2f}R")
 
 
 if __name__ == '__main__':
