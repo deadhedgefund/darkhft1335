@@ -1,60 +1,36 @@
 {
- "trades": [],
- "stats": {
-  "n": 5,
-  "win": 2,
-  "be": 0,
-  "loss": 3,
-  "timeout": 0,
-  "miss": 1,
-  "total_r": 0.85
- },
- "seen_signals": [
+ "trades": [
   {
-   "ticker": "ZEC/USDT",
-   "direction": "ШОРТ",
-   "bar_ts": 1797865200000,
-   "ts": 1797868995874
+   "ticker": "ENA/USDT",
+   "swap_label": "ENA/USDT",
+   "direction": "ЛОНГ",
+   "entry": 0.12887,
+   "stop": 0.11467,
+   "last_e20": 0.112145,
+   "risk": 0.0142,
+   "open_ts": 1797966000000,
+   "last_ts": 1797966000000,
+   "days_held": 0
   }
  ],
- "consec_losses": 0,
- "pause_until_ts": 1797994800000,
- "deposit": 625.0,
- "risk_pct": 2.0,
- "tg_offset": 235505082,
- "pending_calc": null,
- "by_ticker": {
-  "SUI/USDT": {
-   "n": 1,
-   "pos": 1,
-   "win": 1,
-   "be": 0,
-   "loss": 0,
-   "total_r": 0.96
-  },
-  "SOL/USDT": {
-   "n": 2,
-   "pos": 0,
-   "win": 0,
-   "be": 0,
-   "loss": 2,
-   "total_r": -2.0
-  },
-  "UNI/USDT": {
-   "n": 1,
-   "pos": 1,
-   "win": 1,
-   "be": 0,
-   "loss": 0,
-   "total_r": 1.94
-  },
-  "ZEC/USDT": {
-   "n": 1,
-   "pos": 0,
-   "win": 0,
-   "be": 0,
-   "loss": 1,
-   "total_r": -0.05
+ "stats": {
+  "n": 0,
+  "win": 0,
+  "be": 0,
+  "loss": 0,
+  "timeout": 0,
+  "total_r": 0.0
+ },
+ "by_ticker": {},
+ "seen_signals": [
+  {
+   "ticker": "ENA/USDT",
+   "direction": "ЛОНГ",
+   "bar_ts": 1797966000000,
+   "ts": 1797966000000
   }
- }
+ ],
+ "deposit": 650.0,
+ "tg_offset": 0,
+ "pending_calcs": []
 }
