@@ -14,25 +14,26 @@ from datetime import datetime, timezone
 TELEGRAM_TOKEN = os.environ.get('TELEGRAM_TOKEN')
 CHAT_ID = str(os.environ.get('CHAT_ID', '')).strip()
 
-EXCHANGE_ORDER = ['okx', 'bybit']   # OKX первым (защита от 403 в GitHub Actions), Bybit резерв
-CLOSE_HOUR_UTC = 19                 # 19:00 UTC = 22:00 МСК (закрытие 24ч-свечи)
-EMA_TREND_LEN = 50                  # фильтр тренда: цена + наклон EMA50
-EMA_SLOPE_DAYS = 5                  # EMA50 должна расти/падать за последние 5 дней
-EMA_EXIT_LEN = 20                   # выход по закрытию 24ч-свечи за EMA20
-MIN_RISK_PCT = 0.015                # мин. стоп 1.5% (защита от комиссий)
-MAX_HOLD_DAYS = 45                  # аварийный таймаут: 45 дней
-MAX_CONCURRENT = 5                  # макс. 5 одновременных сделок (по 1 на монету)
-MAX_SIGNAL_AGE_MIN = 180            # допускаем задержку запуска GitHub Actions до 3 часов
+EXCHANGE_ORDER = ['okx', 'bybit']             # OKX первым (защита от 403 в GitHub Actions), Bybit резерв
+FALLBACK_EXCHANGES = ['gate', 'kucoinfutures']  # резервный подхват монет, которых нет на OKX (напр. XMR)
+CLOSE_HOUR_UTC = 19                           # 19:00 UTC = 22:00 МСК (закрытие 24ч-свечи)
+EMA_TREND_LEN = 50                            # фильтр тренда: цена + наклон EMA50
+EMA_SLOPE_DAYS = 5                            # EMA50 должна расти/падать за последние 5 дней
+EMA_EXIT_LEN = 20                             # выход по закрытию 24ч-свечи за EMA20
+MIN_RISK_PCT = 0.015                          # мин. стоп 1.5% (защита от комиссий)
+MAX_HOLD_DAYS = 45                            # аварийный таймаут: 45 дней
+MAX_CONCURRENT = 5                            # макс. 5 одновременных сделок (по 1 на монету)
+MAX_SIGNAL_AGE_MIN = 180                      # допускаем задержку запуска GitHub Actions до 3 часов
 
-RISK_PCT = 3.0                      # риск на одну сделку (%)
-WAIT_DEPOSIT_SEC = 180              # ждём ваш ввод депозита до 3 минут
-NOTIFY_NO_SIGNALS = False           # молчать, если новых сигналов нет
+RISK_PCT = 3.0                                # риск на одну сделку (%)
+WAIT_DEPOSIT_SEC = 180                        # ждём ваш ввод депозита до 3 минут
+NOTIFY_NO_SIGNALS = False                     # молчать, если новых сигналов нет
 
 STATE_FILE = 'state.json'
 H1_MS = 60 * 60 * 1000
 D1_MS = 24 * 60 * 60 * 1000
-TARGET_H1_BARS = 2400               # ~100 дней H1 истории для прогрева EMA50
-MIN_DAILY_BARS = 65                 # минимум закрытых 24ч-свечей
+TARGET_H1_BARS = 2400                         # ~100 дней H1 истории для прогрева EMA50
+MIN_DAILY_BARS = 65                           # минимум закрытых 24ч-свечей
 
 TICKERS = [
     'BTC/USDT', 'ETH/USDT', 'SOL/USDT', 'XRP/USDT', 'ADA/USDT',
@@ -93,6 +94,11 @@ def safe_leverage(rk_pct):
     return max(2, min(10, int(50.0 / rk_pct)))
 
 
+def is_pepe_1x_label(swap_label):
+    """True для OKX PEPE/USDT (на Bybit цена ×1000 как 1000PEPE/USDT)."""
+    return swap_label.upper().startswith('PEPE/')
+
+
 # ---------- БИРЖА (СТРОГО USDT-ФЬЮЧЕРСЫ) ----------
 def init_exchange():
     for name in EXCHANGE_ORDER:
@@ -111,6 +117,27 @@ def init_exchange():
     raise RuntimeError("Не удалось подключиться ни к одной бирже (OKX / Bybit)")
 
 
+def get_fallback_exchange(fb_pool, name):
+    """Лениво подключает резервную биржу только если на основной нет нужной монеты."""
+    if name in fb_pool:
+        return fb_pool[name]
+    try:
+        cls = getattr(ccxt, name)
+        ex = cls({
+            'enableRateLimit': True,
+            'options': {'defaultType': 'swap'},
+            'timeout': 20000,
+        })
+        markets = ex.load_markets()
+        print(f"🔄 Подключён резерв: {name.upper()} USDT-SWAP ({len(markets)} рынков)")
+        fb_pool[name] = (ex, markets)
+        return fb_pool[name]
+    except Exception as e:
+        print(f"⚠️ Резерв {name.upper()} недоступен: {e}")
+        fb_pool[name] = None
+        return None
+
+
 def resolve_swap_symbol(ticker, markets):
     """Ищет только линейный USDT-перпетуал (поддерживает 1000PEPE и аналоги)."""
     base = ticker.split('/')[0]
@@ -121,8 +148,27 @@ def resolve_swap_symbol(ticker, markets):
     return None
 
 
+def find_coin_source(ticker, primary_name, primary_ex, primary_markets, fb_pool):
+    """Возвращает (ex_name, ex_obj, swap_symbol) с основной биржи или с резерва (gate / kucoinfutures)."""
+    swap_sym = resolve_swap_symbol(ticker, primary_markets)
+    if swap_sym:
+        return primary_name, primary_ex, swap_sym
+    for fb_name in FALLBACK_EXCHANGES:
+        if fb_name == primary_name:
+            continue
+        pair = get_fallback_exchange(fb_pool, fb_name)
+        if not pair:
+            continue
+        fb_ex, fb_markets = pair
+        fb_sym = resolve_swap_symbol(ticker, fb_markets)
+        if fb_sym:
+            return fb_name, fb_ex, fb_sym
+    return None, None, None
+
+
 def fetch_daily_22msk(exchange, ex_name, swap_symbol, close_boundary_ms):
-    limit = 1000 if ex_name == 'bybit' else 100
+    limit_map = {'bybit': 1000, 'gate': 500, 'kucoinfutures': 200, 'okx': 100}
+    limit = limit_map.get(ex_name, 100)
     all_c = []
     cur_end = close_boundary_ms
     earliest_needed = close_boundary_ms - TARGET_H1_BARS * H1_MS
@@ -235,10 +281,16 @@ def calc_qty_text(dep, risk_pct, calcs):
         notional = qty * c['entry']
         lev = c['lev']
         margin = notional / lev
-        lines.append(
+        block = (
             f"📦 <b>{c['coin']}</b>: <code>{fmt_qty(qty)}</code> {c['coin']}\n"
             f"   Объём: ~<b>${notional:,.1f}</b> | Плечо (Изол.): <b>{lev}x</b> (маржа ~${margin:,.1f})"
         )
+        if c.get('bybit_1000'):
+            block += (
+                f"\n   ↳ <b>Bybit 1000PEPE:</b> <code>{fmt_qty(qty / 1000.0)}</code> 1000PEPE "
+                f"(объём $ и маржа те же)"
+            )
+        lines.append(block)
     return "\n".join(lines)
 
 
@@ -378,16 +430,17 @@ def stats_line(state):
 
 
 # ---------- СОПРОВОЖДЕНИЕ ОТКРЫТЫХ СДЕЛОК (СТОП И ВЫХОД ПО EMA20) ----------
-def update_open_trades(state, exchange, ex_name, markets, close_boundary_ms, d24_cache):
+def update_open_trades(state, exchange, ex_name, markets, close_boundary_ms, d24_cache, fb_pool):
     still_open = []
     for tr in state['trades']:
         try:
-            swap_sym = resolve_swap_symbol(tr['ticker'], markets)
+            src_name, src_ex, swap_sym = find_coin_source(tr['ticker'], ex_name, exchange, markets, fb_pool)
             if not swap_sym:
                 still_open.append(tr); continue
-            if swap_sym not in d24_cache:
-                d24_cache[swap_sym] = fetch_daily_22msk(exchange, ex_name, swap_sym, close_boundary_ms)
-            df = d24_cache[swap_sym]
+            ckey = (src_name, swap_sym)
+            if ckey not in d24_cache:
+                d24_cache[ckey] = fetch_daily_22msk(src_ex, src_name, swap_sym, close_boundary_ms)
+            df = d24_cache[ckey]
             if df is None:
                 still_open.append(tr); continue
 
@@ -438,9 +491,13 @@ def update_open_trades(state, exchange, ex_name, markets, close_boundary_ms, d24
             emoji = '🏆' if r_val > 0 else ('➖' if r_val == 0 else '❌')
 
             if 'EMA20' in reason or 'таймаут' in reason:
+                pepe_exit_hint = (
+                    f"\n💡 <b>Bybit 1000PEPE:</b> ~<code>{fmt_price(exit_price * 1000.0)}</code>"
+                    if is_pepe_1x_label(tr['swap_label']) else ""
+                )
                 action_note = (
                     f"\n\n⚡ <b>Закройте позицию по цене ~<code>{fmt_price(exit_price)}</code> "
-                    f"(лимит Post-Only; если за 10–15 мин не налило — по рынку)!</b>"
+                    f"(лимит Post-Only; если за 10–15 мин не налило — по рынку)!</b>{pepe_exit_hint}"
                 )
             else:
                 action_note = ""
@@ -477,12 +534,13 @@ def scan_market():
     process_telegram_commands(state)
 
     ex_name, exchange, markets = init_exchange()
+    fb_pool = {}
     d24_cache = {}
 
     # 1) Сопровождаем открытые позиции (проверка SL / выход по EMA20)
     if state['trades']:
         print(f"📂 Открытых сделок: {len(state['trades'])}")
-        update_open_trades(state, exchange, ex_name, markets, close_boundary_ms, d24_cache)
+        update_open_trades(state, exchange, ex_name, markets, close_boundary_ms, d24_cache, fb_pool)
 
     # 2) Проверяем лимит слотов
     free_slots = MAX_CONCURRENT - len(state['trades'])
@@ -500,7 +558,7 @@ def scan_market():
 
     new_signals = []
 
-    print(f"📊 Сканируем {len(TICKERS)} фьючерсов ({ex_name.upper()})...")
+    print(f"📊 Сканируем {len(TICKERS)} фьючерсов ({ex_name.upper()} + резерв {'/'.join(x.upper() for x in FALLBACK_EXCHANGES)})...")
     for ticker in TICKERS:
         try:
             base_coin = ticker.split('/')[0]
@@ -508,12 +566,17 @@ def scan_market():
             if base_coin in open_bases:
                 continue
 
-            swap_sym = resolve_swap_symbol(ticker, markets)
+            src_name, src_ex, swap_sym = find_coin_source(ticker, ex_name, exchange, markets, fb_pool)
             if not swap_sym:
+                print(f"⏭️ Не найдена ни на одной бирже: {ticker}")
                 continue
-            if swap_sym not in d24_cache:
-                d24_cache[swap_sym] = fetch_daily_22msk(exchange, ex_name, swap_sym, close_boundary_ms)
-            df = d24_cache[swap_sym]
+            if src_name != ex_name:
+                print(f"🔄 {ticker}: нет на {ex_name.upper()} → берём с {src_name.upper()} ({swap_sym})")
+
+            ckey = (src_name, swap_sym)
+            if ckey not in d24_cache:
+                d24_cache[ckey] = fetch_daily_22msk(src_ex, src_name, swap_sym, close_boundary_ms)
+            df = d24_cache[ckey]
             if df is None or len(df) < MIN_DAILY_BARS:
                 continue
 
@@ -536,7 +599,8 @@ def scan_market():
                     rk = c3 - l2
                     if rk > 0 and (rk / c3) >= MIN_RISK_PCT:
                         new_signals.append({
-                            'ticker': ticker, 'base_coin': base_coin, 'swap_label': swap_label, 'direction': 'ЛОНГ',
+                            'ticker': ticker, 'base_coin': base_coin, 'swap_label': swap_label,
+                            'src_ex': src_name, 'direction': 'ЛОНГ',
                             'entry': c3, 'stop': l2, 'risk': rk, 'e20': e20, 'e50': e50,
                             'bar_ts': bar_ts, 'rk_pct': rk / c3 * 100.0,
                         })
@@ -547,7 +611,8 @@ def scan_market():
                     rk = h2 - c3
                     if rk > 0 and (rk / c3) >= MIN_RISK_PCT:
                         new_signals.append({
-                            'ticker': ticker, 'base_coin': base_coin, 'swap_label': swap_label, 'direction': 'ШОРТ',
+                            'ticker': ticker, 'base_coin': base_coin, 'swap_label': swap_label,
+                            'src_ex': src_name, 'direction': 'ШОРТ',
                             'entry': c3, 'stop': h2, 'risk': rk, 'e20': e20, 'e50': e50,
                             'bar_ts': bar_ts, 'rk_pct': rk / c3 * 100.0,
                         })
@@ -565,6 +630,7 @@ def scan_market():
 
         coin_label = sig['swap_label'].split('/')[0]
         rec_lev = safe_leverage(sig['rk_pct'])
+        bybit_1000 = is_pepe_1x_label(sig['swap_label'])
 
         # СРАЗУ ЗАПИСЫВАЕМ СИГНАЛ В STATE ДО ОТПРАВКИ, ЧТОБЫ ИСКЛЮЧИТЬ ПОВТОРЫ!
         state['trades'].append({
@@ -590,15 +656,25 @@ def scan_market():
 
         calcs_batch.append({
             'entry': sig['entry'], 'risk': sig['risk'], 'coin': coin_label,
-            'lev': rec_lev, 'ts': now_ms
+            'lev': rec_lev, 'bybit_1000': bybit_1000, 'ts': now_ms
         })
+
+        extra_lines = []
+        if sig['src_ex'] != ex_name:
+            extra_lines.append(f"🔄 Свечи: {sig['src_ex'].upper()}")
+        if bybit_1000:
+            extra_lines.append(
+                f"💡 <b>Bybit 1000PEPE:</b> вход ~<code>{fmt_price(sig['entry'] * 1000.0)}</code> | "
+                f"стоп ~<code>{fmt_price(sig['stop'] * 1000.0)}</code> (цена ×1000, монеты ÷1000)"
+            )
+        extra_block = ("\n" + "\n".join(extra_lines)) if extra_lines else ""
 
         msg = (
             f"💰 Монета: <b>{sig['swap_label']}</b>\n"
             f"📊 Направление: <b>{sig['direction']}</b>\n\n"
             f"📍 Вход: <code>{fmt_price(sig['entry'])}</code>\n"
             f"🛑 Стоп: <code>{fmt_price(sig['stop'])}</code>\n"
-            f"🎯 Выход: ожидается"
+            f"🎯 Выход: ожидается{extra_block}"
         )
         send_telegram(msg)
 
