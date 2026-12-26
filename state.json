@@ -32,5 +32,6 @@
  ],
  "deposit": 650.0,
  "tg_offset": 0,
- "pending_calcs": []
+ "pending_calcs": [],
+ "by_strat": {}
 }
